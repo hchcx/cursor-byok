@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -7,6 +8,7 @@ import { compareVersions, setVersion, validateVersions } from "./desktop-version
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const expectedRepo = "hchcx/cursor-byok";
+const defaultReleaseNotesFile = "RELEASE_NOTES.md";
 const versionPaths = [
   "apps/desktop/src-tauri/tauri.conf.json",
   "apps/desktop/src-tauri/Cargo.toml",
@@ -32,15 +34,58 @@ export function parseRemoteSlug(remoteUrl) {
   return match ? match[1] : null;
 }
 
-export function formatReleaseCommit(version, notes) {
-  const subject = `chore(release): bump desktop to ${version}`;
+export function formatReleaseCommit(version, notes, commitMessage) {
+  const subject = commitMessage?.trim() || `chore(release): bump desktop to ${version}`;
   const body = notes?.trim() ?? "";
   return { subject, body };
 }
 
+export function parseReleaseNotesFile(content) {
+  const normalized = content.replace(/\r\n/g, "\n").replace(/<!--[\s\S]*?-->/g, "");
+  const lines = normalized.split("\n");
+  let currentSection = null;
+  let sawSectionHeader = false;
+  const commitLines = [];
+  const noteLines = [];
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^#{1,3}\s*CommitMessage\s*:?\s*$/i.test(trimmed)) {
+      currentSection = "commit";
+      sawSectionHeader = true;
+      continue;
+    }
+    if (/^#{1,3}\s*Notes\s*:?\s*$/i.test(trimmed)) {
+      currentSection = "notes";
+      sawSectionHeader = true;
+      continue;
+    }
+
+    if (currentSection === "commit") {
+      commitLines.push(line);
+    } else if (currentSection === "notes") {
+      noteLines.push(line);
+    }
+  }
+
+  if (!sawSectionHeader) {
+    return {
+      commitMessage: "",
+      notes: normalized.trim(),
+    };
+  }
+
+  return {
+    commitMessage: commitLines.map((line) => line.trim()).filter(Boolean).join(" "),
+    notes: noteLines.join("\n").trim(),
+  };
+}
+
 export function parseReleaseArgs(argv) {
   const options = {
+    mode: null,
     version: null,
+    commitMessage: null,
     notes: null,
     notesFile: null,
     skipChecks: false,
@@ -59,10 +104,22 @@ export function parseReleaseArgs(argv) {
       options.dryRun = true;
     } else if (arg === "--yes" || arg === "-y") {
       options.yes = true;
+    } else if (arg === "--mode") {
+      const value = argv[index + 1]?.trim();
+      if (value !== "1" && value !== "2") {
+        throw new Error("--mode must be 1 or 2");
+      }
+      options.mode = value;
+      index += 1;
     } else if (arg === "--version" || arg === "-v") {
       const value = argv[index + 1];
       if (!value || value.startsWith("-")) throw new Error(`${arg} requires a value`);
       options.version = value.trim();
+      index += 1;
+    } else if (arg === "--commit-message") {
+      const value = argv[index + 1];
+      if (value === undefined) throw new Error(`${arg} requires a value`);
+      options.commitMessage = value;
       index += 1;
     } else if (arg === "--notes" || arg === "-m") {
       const value = argv[index + 1];
@@ -87,14 +144,12 @@ export function parseReleaseArgs(argv) {
 
 function printHelp() {
   console.log(`用法:
-  .\\release.ps1 [-Version 1.0.5] [-Notes "..."] [-NotesFile notes.md] [-SkipChecks] [-DryRun] [-Yes]
-  node .github/scripts/release.mjs [--version 1.0.5] [--notes "..."] [--notes-file notes.md] [--skip-checks] [--dry-run] [--yes]
+  .\\release.ps1 [-Mode 1|2] [-Version 1.0.6] [-CommitMessage "..."] [-Notes "..."] [-NotesFile RELEASE_NOTES.md] [-SkipChecks] [-DryRun] [-Yes]
+  node .github/scripts/release.mjs [--mode 1|2] [--version 1.0.6] [--commit-message "..."] [--notes "..."] [--notes-file RELEASE_NOTES.md] [--skip-checks] [--dry-run] [--yes]
 
-流程:
-  1. 校验当前在 main 分支且 origin 指向 ${expectedRepo}
-  2. 交互式确认新版本号（默认 patch +1）和更新说明
-  3. 自动运行 cargo fmt、clippy、前端 check 及发版脚本单测
-  4. 同步更新 5 个版本文件，提交并推送到 origin/main 触发 GitHub Windows 打包发布`);
+模式:
+  1  从 ${defaultReleaseNotesFile} 读取 CommitMessage 与 Notes（支持直接覆盖参数）→ 本地校验 → 改版本号 → 自动 commit 并推送到 origin/main
+  2  本地校验（cargo fmt/clippy、npm run check、脚本单测）→ 同步 5 个版本文件（之后由你在其他 Git 软件中手动提交推送）`);
 }
 
 function runCommand(command, args, { cwd = root, capture = false, shell = false } = {}) {
@@ -126,9 +181,38 @@ async function writeVersionFiles(files) {
   }
 }
 
+async function loadReleaseFieldsFromFile(filePath, options) {
+  const absPath = resolve(root, filePath);
+  if (!existsSync(absPath)) {
+    return { commitMessage: options.commitMessage ?? "", notes: options.notes ?? "", exists: false };
+  }
+  const parsed = parseReleaseNotesFile(await readFile(absPath, "utf8"));
+  return {
+    commitMessage: options.commitMessage ?? parsed.commitMessage,
+    notes: options.notes ?? parsed.notes,
+    exists: true,
+  };
+}
+
 async function promptInteractive(currentVersion, options) {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
+    let mode = options.mode;
+    if (!mode) {
+      console.log("请选择发布方式:");
+      console.log(`  [1] 自动提交并推送到 GitHub（从 ${defaultReleaseNotesFile} 读取 CommitMessage 与 Notes，校验改版本号后自动 commit & push）`);
+      console.log("  [2] 仅完成本地校验与版本号同步（运行 fmt/clippy/npm check/单测并改 5 个版本文件，之后由你在其他 Git 软件手动提交推送）");
+      while (!mode) {
+        const answer = (await rl.question("请输入选项 [1/2]（直接回车默认 1）: ")).trim();
+        const candidate = answer || "1";
+        if (candidate === "1" || candidate === "2") {
+          mode = candidate;
+        } else {
+          console.error("请输入 1 或 2");
+        }
+      }
+    }
+
     const suggested = suggestNextPatchVersion(currentVersion);
     let version = options.version;
     while (!version) {
@@ -147,29 +231,43 @@ async function promptInteractive(currentVersion, options) {
       }
     }
 
-    let notes = options.notes;
-    if (options.notesFile !== null) {
-      notes = await readFile(resolve(process.cwd(), options.notesFile), "utf8");
-    } else if (notes === null) {
-      console.log("请输入更新说明（每行一条；输入空行或单独一行 END / . 结束；首行直接回车使用默认说明）:");
-      const lines = [];
-      while (true) {
-        let line;
-        try {
-          line = await rl.question(lines.length === 0 ? "> " : "  ");
-        } catch {
-          break;
-        }
-        const trimmed = line.trim();
-        if (trimmed === "" || trimmed === "." || trimmed.toUpperCase() === "END") {
-          break;
-        }
-        lines.push(line);
-      }
-      notes = lines.join("\n").trim();
+    if (mode === "2") {
+      return { mode, version, commitMessage: "", notes: "" };
     }
 
-    return { version, notes };
+    const sourceFile = options.notesFile ? resolve(process.cwd(), options.notesFile) : defaultReleaseNotesFile;
+    let fields = await loadReleaseFieldsFromFile(sourceFile, options);
+
+    const needsPromptPreview =
+      !options.yes &&
+      !options.dryRun &&
+      options.commitMessage === null &&
+      options.notes === null;
+
+    while (needsPromptPreview) {
+      const preview = formatReleaseCommit(version, fields.notes, fields.commitMessage);
+      console.log(`\n已从 ${options.notesFile ?? defaultReleaseNotesFile} 读取发布字段${fields.exists ? "" : "（文件不存在，将使用默认值）"}:`);
+      console.log(`  CommitMessage: ${preview.subject}`);
+      console.log(`  Notes:\n${preview.body ? preview.body : "  (空，将使用工作流默认说明)"}`);
+
+      const answer = (
+        await rl.question("\n按回车确认使用以上内容；修改文件后输入 r 重新读取；输入 q 取消: ")
+      )
+        .trim()
+        .toLowerCase();
+      if (answer === "" || answer === "y") {
+        break;
+      }
+      if (answer === "r") {
+        fields = await loadReleaseFieldsFromFile(sourceFile, options);
+        continue;
+      }
+      if (answer === "q" || answer === "n") {
+        return { mode, version, commitMessage: fields.commitMessage, notes: fields.notes, cancelled: true };
+      }
+    }
+
+    return { mode, version, commitMessage: fields.commitMessage, notes: fields.notes, cancelled: false };
   } finally {
     rl.close();
   }
@@ -179,7 +277,8 @@ async function confirmPublish(summary) {
   console.log("\n=== 发布确认 ===");
   console.log(`仓库分支: ${expectedRepo} (main)`);
   console.log(`版本变更: ${summary.currentVersion} -> ${summary.nextVersion}`);
-  console.log(`更新说明:\n${summary.notes ? summary.notes : "(默认说明: Cursor BYOK v" + summary.nextVersion + ")"}`);
+  console.log(`Commit 标题: ${summary.subject}`);
+  console.log(`更新说明:\n${summary.body ? summary.body : "(无正文，将使用工作流默认说明)"}`);
   console.log("\n待提交文件:");
   console.log(summary.statusOutput || "(无文件变更)");
 
@@ -219,7 +318,18 @@ async function main() {
     throw new Error(`new version ${options.version} must be greater than ${currentVersion}`);
   }
 
-  const { version: nextVersion, notes } = await promptInteractive(currentVersion, options);
+  const {
+    mode,
+    version: nextVersion,
+    commitMessage,
+    notes,
+    cancelled,
+  } = await promptInteractive(currentVersion, options);
+
+  if (cancelled) {
+    console.log("已取消发布。");
+    return;
+  }
 
   if (!options.skipChecks) {
     if (!options.dryRun) {
@@ -237,15 +347,23 @@ async function main() {
     runNpm(["run", "check"], resolve(root, "apps/desktop"));
 
     console.log("[4/4] 运行发版脚本单测...");
-    runCommand("node", ["--test", ".github/scripts/desktop-version.test.mjs", ".github/scripts/generate-portable-update.test.mjs", ".github/scripts/release.test.mjs"]);
+    runCommand("node", [
+      "--test",
+      ".github/scripts/desktop-version.test.mjs",
+      ".github/scripts/generate-portable-update.test.mjs",
+      ".github/scripts/release.test.mjs",
+    ]);
   }
 
   if (options.dryRun) {
-    const commit = formatReleaseCommit(nextVersion, notes);
     console.log("\n[Dry Run] 校验通过，未修改版本文件，也未提交或推送。");
+    console.log(`发布模式: ${mode === "1" ? "1 (自动提交并推送)" : "2 (仅改版本号，手动提交推送)"}`);
     console.log(`计划版本: ${currentVersion} -> ${nextVersion}`);
-    console.log(`Commit 标题: ${commit.subject}`);
-    console.log(`Commit 正文:\n${commit.body || "(空，将使用工作流默认说明)"}`);
+    if (mode === "1") {
+      const commit = formatReleaseCommit(nextVersion, notes, commitMessage);
+      console.log(`Commit 标题: ${commit.subject}`);
+      console.log(`Commit 正文:\n${commit.body || "(空，将使用工作流默认说明)"}`);
+    }
     return;
   }
 
@@ -257,11 +375,22 @@ async function main() {
     runCommand("git", ["diff", "--check"]);
 
     const statusOutput = runCommand("git", ["status", "--short"], { capture: true }).trim();
+    if (mode === "2") {
+      console.log(`\n已完成本地检查，并将 5 个版本文件更新为 ${nextVersion}（${currentVersion} -> ${nextVersion}）。`);
+      console.log("当前待提交变更:");
+      console.log(statusOutput || "(无文件变更)");
+      console.log("\n请在你常用的 Git 软件中提交并推送到 origin/main 即可触发 GitHub 打包发布。");
+      console.log("提示：如希望 GitHub Release 页面展示更新说明，可在提交信息正文填写更新说明。");
+      return;
+    }
+
+    const { subject, body } = formatReleaseCommit(nextVersion, notes, commitMessage);
     if (!options.yes) {
       const confirmed = await confirmPublish({
         currentVersion,
         nextVersion,
-        notes,
+        subject,
+        body,
         statusOutput,
       });
       if (!confirmed) {
@@ -271,7 +400,6 @@ async function main() {
       }
     }
 
-    const { subject, body } = formatReleaseCommit(nextVersion, notes);
     runCommand("git", ["add", "-A"]);
     const commitArgs = ["commit", "-m", subject];
     if (body) {

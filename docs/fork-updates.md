@@ -28,18 +28,18 @@
 .\release.ps1
 ```
 
-脚本会自动完成以下操作：
+脚本会提供两种模式供选择：
 
-1. 校验当前处于 `main` 分支且 `origin` 指向 `hchcx/cursor-byok`；
-2. 提示输入新版本号（直接回车默认 patch + 1）和更新说明（支持多行）；
-3. 自动执行 `cargo fmt --all`、`cargo clippy --workspace --all-targets -- -D warnings`、前端 `npm run check` 与发版脚本单测；
-4. 同步更新五个版本文件，确认后提交并推送到 `origin/main`；
-5. GitHub Actions 的 `Release desktop app` 会将更新说明写入 GitHub Release 正文及更新清单 `notes` 字段。
+- **选择 1（自动提交并推送）**：先在仓库根目录 `RELEASE_NOTES.md` 中填写 `## CommitMessage`（Git 提交标题）与 `## Notes`（支持长文本和多行 Markdown）；运行脚本选择 `1` 并输入新版本号（默认 patch + 1），脚本展示解析预览并自动运行 `cargo fmt --all`、`cargo clippy`、前端 `npm run check` 与脚本单测，同步 5 个版本文件后自动 `git commit` 并推送到 `origin/main`。
+- **选择 2（仅做本地校验与改版本号）**：输入新版本号，脚本自动运行 `cargo fmt --all`、`cargo clippy`、前端 `npm run check` 与发版脚本单测，并同步更新 5 个版本文件，然后停止，方便你在其他 Git 客户端中自行提交并推送到 `origin/main` 触发发布。
+
+无论采用哪种方式，通过 GitHub Actions 的 `Release desktop app` 构建时，Commit 正文都会自动写入 GitHub Release 页面正文及更新清单 `notes` 字段。
 
 也支持传参非交互执行或预演：
 
 ```powershell
-.\release.ps1 -Version 1.0.5 -Notes "- 修复问题" -DryRun
+.\release.ps1 -Mode 1 -Version 1.0.5 -CommitMessage "feat: 新功能" -Notes "- 更新说明" -DryRun
+.\release.ps1 -Mode 2 -Version 1.0.5 -DryRun
 ```
 
 ### 方式二：手动同步版本号

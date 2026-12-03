@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   formatReleaseCommit,
   parseReleaseArgs,
+  parseReleaseNotesFile,
   parseRemoteSlug,
   suggestNextPatchVersion,
 } from "./release.mjs";
@@ -22,8 +23,12 @@ test("parses GitHub remote slugs from https and ssh URLs", () => {
 
 test("parses release CLI flags", () => {
   const parsed = parseReleaseArgs([
+    "--mode",
+    "2",
     "--version",
-    "1.0.5",
+    "1.0.6",
+    "--commit-message",
+    "feat: 优化模型选择",
     "--notes",
     "修复更新流程",
     "--skip-checks",
@@ -31,7 +36,9 @@ test("parses release CLI flags", () => {
     "--yes",
   ]);
   assert.deepEqual(parsed, {
-    version: "1.0.5",
+    mode: "2",
+    version: "1.0.6",
+    commitMessage: "feat: 优化模型选择",
     notes: "修复更新流程",
     notesFile: null,
     skipChecks: true,
@@ -39,6 +46,7 @@ test("parses release CLI flags", () => {
     yes: true,
     help: false,
   });
+  assert.throws(() => parseReleaseArgs(["--mode", "3"]), /1 or 2/);
   assert.throws(
     () => parseReleaseArgs(["--notes", "a", "--notes-file", "b.md"]),
     /not both/,
@@ -47,12 +55,30 @@ test("parses release CLI flags", () => {
 });
 
 test("formats release commit subject and trimmed body", () => {
-  assert.deepEqual(formatReleaseCommit("1.0.5", "  - 修复问题\n  - 优化体验 \n"), {
-    subject: "chore(release): bump desktop to 1.0.5",
+  assert.deepEqual(formatReleaseCommit("1.0.6", "  - 修复问题\n  - 优化体验 \n"), {
+    subject: "chore(release): bump desktop to 1.0.6",
     body: "- 修复问题\n  - 优化体验",
   });
-  assert.deepEqual(formatReleaseCommit("1.0.5", "   "), {
-    subject: "chore(release): bump desktop to 1.0.5",
+  assert.deepEqual(formatReleaseCommit("1.0.6", " - 详情 ", "feat: 新增发布脚本"), {
+    subject: "feat: 新增发布脚本",
+    body: "- 详情",
+  });
+  assert.deepEqual(formatReleaseCommit("1.0.6", "   ", "   "), {
+    subject: "chore(release): bump desktop to 1.0.6",
     body: "",
+  });
+});
+
+test("parses CommitMessage and Notes sections from RELEASE_NOTES.md", () => {
+  const parsed = parseReleaseNotesFile(`<!-- 注释说明 -->\r\n\r\n## CommitMessage\r\nfeat: 新版发布\r\n\r\n## Notes\r\n### 更新内容\r\n\r\n- 修复问题 A\r\n- 优化性能 B\r\n`);
+  assert.deepEqual(parsed, {
+    commitMessage: "feat: 新版发布",
+    notes: "### 更新内容\n\n- 修复问题 A\n- 优化性能 B",
+  });
+
+  const plain = parseReleaseNotesFile("<!-- 注释 -->\n- 仅写了更新说明\n- 第二行");
+  assert.deepEqual(plain, {
+    commitMessage: "",
+    notes: "- 仅写了更新说明\n- 第二行",
   });
 });
