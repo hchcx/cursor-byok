@@ -29,7 +29,11 @@ pub(super) fn subagents_disabled(call: &ToolCall) -> Result<ToolStart> {
 
 pub(in crate::cursor::tools) fn is_local_task(call: &ToolCall) -> bool {
     call.name.eq_ignore_ascii_case("Task")
-        && call.arguments.get("executor").and_then(serde_json::Value::as_str) == Some("local")
+        && call
+            .arguments
+            .get("executor")
+            .and_then(serde_json::Value::as_str)
+            == Some("local")
 }
 
 pub(in crate::cursor::tools) async fn start_local_task(
@@ -42,29 +46,48 @@ pub(in crate::cursor::tools) async fn start_local_task(
 ) -> Result<Option<ToolStart>> {
     let (Some(scheduler), Some(run_id)) = (scheduler, context.local_task_run_id.as_deref()) else {
         return Err(Error::Protocol(
-            "local Task is available only in Multitask with CURSOR_BYOK_LOCAL_TASK_WORKERS enabled".into(),
+            "local Task is available only in Multitask with CURSOR_BYOK_LOCAL_TASK_WORKERS enabled"
+                .into(),
         ));
     };
-    if call.arguments.get("run_in_background").is_some_and(|value| value.as_bool() != Some(false)) {
-        return Err(Error::Protocol("local Task must run in the foreground".into()));
+    if call
+        .arguments
+        .get("run_in_background")
+        .is_some_and(|value| value.as_bool() != Some(false))
+    {
+        return Err(Error::Protocol(
+            "local Task must run in the foreground".into(),
+        ));
     }
-    if call.arguments.get("resume").is_some_and(|value| value.as_str() != Some(""))
-        || call.arguments.get("file_attachments").is_some_and(|value| {
-            !value.as_array().is_some_and(Vec::is_empty)
-        })
+    if call
+        .arguments
+        .get("resume")
+        .is_some_and(|value| value.as_str() != Some(""))
+        || call
+            .arguments
+            .get("file_attachments")
+            .is_some_and(|value| !value.as_array().is_some_and(Vec::is_empty))
     {
         return Err(Error::Protocol(
             "local Task accepts only text; resume and file attachments are unavailable".into(),
         ));
     }
-    let prompt = call.arguments.get("prompt").and_then(serde_json::Value::as_str)
+    let prompt = call
+        .arguments
+        .get("prompt")
+        .and_then(serde_json::Value::as_str)
         .filter(|prompt| !prompt.trim().is_empty())
         .ok_or_else(|| Error::Protocol("local Task is missing a prompt".into()))?;
-    let model_id = call.arguments.get("model").and_then(serde_json::Value::as_str)
+    let model_id = call
+        .arguments
+        .get("model")
+        .and_then(serde_json::Value::as_str)
         .filter(|id| !id.trim().is_empty())
         .ok_or_else(|| Error::Protocol("local Task has no configured model".into()))?;
 
-    let Some((id, cancellation)) = runtime.reserve_local_task(&call.call_id, message_index).await?
+    let Some((id, cancellation)) = runtime
+        .reserve_local_task(&call.call_id, message_index)
+        .await?
     else {
         return Ok(None);
     };
@@ -77,14 +100,24 @@ pub(in crate::cursor::tools) async fn start_local_task(
         stage: ExecStage::Direct,
     };
     let Some(admission) = scheduler.admit() else {
-        let completion = runtime.finish_local_task(&call.call_id, message_index, id).await.map(|cancelled| {
-            complete_task(pending, id, Err(if cancelled {
-                "local task was cancelled".into()
-            } else {
-                "local Task queue is full".into()
-            }))
-        });
-        return Ok(completion.map(|completion| ToolStart { messages: Vec::new(), completion: Some(completion) }));
+        let completion = runtime
+            .finish_local_task(&call.call_id, message_index, id)
+            .await
+            .map(|cancelled| {
+                complete_task(
+                    pending,
+                    id,
+                    Err(if cancelled {
+                        "local task was cancelled".into()
+                    } else {
+                        "local Task queue is full".into()
+                    }),
+                )
+            });
+        return Ok(completion.map(|completion| ToolStart {
+            messages: Vec::new(),
+            completion: Some(completion),
+        }));
     };
     let input = LocalTaskInput {
         run_id: run_id.to_owned(),
@@ -98,12 +131,22 @@ pub(in crate::cursor::tools) async fn start_local_task(
     let results = results.clone();
     tokio::spawn(async move {
         let result = scheduler.run(input, admission, cancellation).await;
-        if let Some(cancelled) = runtime.finish_local_task(&pending.call.call_id, message_index, id).await {
-            let result = if cancelled { Err("local task was cancelled".into()) } else { result };
+        if let Some(cancelled) = runtime
+            .finish_local_task(&pending.call.call_id, message_index, id)
+            .await
+        {
+            let result = if cancelled {
+                Err("local task was cancelled".into())
+            } else {
+                result
+            };
             results.send(complete_task(pending, id, result));
         }
     });
-    Ok(Some(ToolStart { messages: Vec::new(), completion: None }))
+    Ok(Some(ToolStart {
+        messages: Vec::new(),
+        completion: None,
+    }))
 }
 
 fn complete_task(pending: PendingExec, id: u32, outcome: Result<String, String>) -> ToolCompletion {
@@ -114,11 +157,18 @@ fn complete_task(pending: PendingExec, id: u32, outcome: Result<String, String>)
             final_message: Some(text),
             ..Default::default()
         }),
-        Err(error) => pb::subagent_result::Result::Error(pb::SubagentError { agent_id: None, error }),
+        Err(error) => pb::subagent_result::Result::Error(pb::SubagentError {
+            agent_id: None,
+            error,
+        }),
     };
     result::from_exec(
         pending,
-        &pb::exec_client_message::Message::SubagentResult(pb::SubagentResult { result: Some(result) }),
+        &pb::exec_client_message::Message::SubagentResult(pb::SubagentResult {
+            result: Some(result),
+        }),
     )
-    .unwrap_or_else(|_| compat::failure_with_message(&call, "could not deliver local Task result".into()))
+    .unwrap_or_else(|_| {
+        compat::failure_with_message(&call, "could not deliver local Task result".into())
+    })
 }

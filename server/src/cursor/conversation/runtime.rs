@@ -219,7 +219,7 @@ impl ConversationRuntime {
                         // An old output may report closing after a replacement has already started.
                         // The replacement consumes the registry's pending messages.
                         if current.is_some() {
-                            queue_background_wake(&mut background_wake, action);
+                            queue_background_wake(&mut background_wake, *action);
                         }
                     }
                     TransportCommand::RunFinished { generation, finish } => {

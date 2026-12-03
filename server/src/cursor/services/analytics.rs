@@ -249,4 +249,3 @@ mod tests {
         assert!(gates.values().all(|gate| gate["value"] == false));
     }
 }
-

@@ -103,7 +103,10 @@ async fn assert_catalog(router: axum::Router, path: &str, expected_ids: &[String
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK, "{path}");
-    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/proto");
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/proto"
+    );
     let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
     if path == CATALOG_PATHS[0] {
         let catalog = AvailableModelsResponse::decode(body).unwrap();
@@ -135,7 +138,10 @@ async fn assert_catalog(router: axum::Router, path: &str, expected_ids: &[String
 #[tokio::test]
 async fn catalogs_return_only_configured_byok_models() {
     let (_directory, store) = fixtures::temp_store().await;
-    let first = store.create_model(&model_input("first-model")).await.unwrap();
+    let first = store
+        .create_model(&model_input("first-model"))
+        .await
+        .unwrap();
     let mut second_input = model_input("second-model");
     second_input.sort_order = 1;
     let second = store.create_model(&second_input).await.unwrap();
@@ -160,7 +166,10 @@ async fn empty_catalogs_do_not_fall_back_to_official_models() {
 #[tokio::test]
 async fn disabled_models_are_excluded_from_every_catalog() {
     let (_directory, store) = fixtures::temp_store().await;
-    let first = store.create_model(&model_input("first-model")).await.unwrap();
+    let first = store
+        .create_model(&model_input("first-model"))
+        .await
+        .unwrap();
     let mut second_input = model_input("second-model");
     second_input.sort_order = 1;
     let second = store.create_model(&second_input).await.unwrap();
@@ -171,7 +180,12 @@ async fn disabled_models_are_excluded_from_every_catalog() {
     let router = catalog_router(store);
 
     for path in CATALOG_PATHS {
-        assert_catalog(router.clone(), path, std::slice::from_ref(&first.model_hash)).await;
+        assert_catalog(
+            router.clone(),
+            path,
+            std::slice::from_ref(&first.model_hash),
+        )
+        .await;
     }
 }
 
@@ -188,6 +202,11 @@ async fn gemini_models_appear_in_every_catalog() {
     let router = catalog_router(store);
 
     for path in CATALOG_PATHS {
-        assert_catalog(router.clone(), path, std::slice::from_ref(&gemini.model_hash)).await;
+        assert_catalog(
+            router.clone(),
+            path,
+            std::slice::from_ref(&gemini.model_hash),
+        )
+        .await;
     }
 }

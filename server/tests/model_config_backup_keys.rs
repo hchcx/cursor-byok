@@ -123,7 +123,10 @@ async fn editing_backup_keys_does_not_change_model_hash() {
     let mut edit = model_input("model");
     edit.backup_api_keys = Some(vec!["second".into()]);
     edit.max_concurrency_per_key = Some(8);
-    let updated = store.update_model(&created.model_hash, &edit).await.unwrap();
+    let updated = store
+        .update_model(&created.model_hash, &edit)
+        .await
+        .unwrap();
 
     assert_eq!(updated.model_hash, created.model_hash);
     assert_eq!(backup_keys(&updated), vec!["second"]);
@@ -141,7 +144,10 @@ async fn same_endpoint_rename_preserves_backup_keys_and_limit() {
     let mut edit = model_input("model");
     edit.display_name = "Renamed".into();
     edit.tooltip_data = "Renamed".into();
-    let updated = store.update_model(&created.model_hash, &edit).await.unwrap();
+    let updated = store
+        .update_model(&created.model_hash, &edit)
+        .await
+        .unwrap();
 
     assert_eq!(backup_keys(&updated), vec!["first"]);
     assert_eq!(updated.max_concurrency_per_key, 3);
@@ -156,7 +162,11 @@ async fn endpoint_change_rejects_implicit_backup_key_reuse() {
 
     let mut edit = model_input("model");
     edit.base_url = "https://other.example/v1".into();
-    let message = match store.update_model(&created.model_hash, &edit).await.unwrap_err() {
+    let message = match store
+        .update_model(&created.model_hash, &edit)
+        .await
+        .unwrap_err()
+    {
         Error::Config(message) => message,
         other => panic!("expected a configuration error, got {other:?}"),
     };
@@ -176,7 +186,10 @@ async fn explicit_empty_list_clears_backup_keys_when_endpoint_changes() {
     let mut edit = model_input("model");
     edit.base_url = "https://other.example/v1".into();
     edit.backup_api_keys = Some(Vec::new());
-    let updated = store.update_model(&created.model_hash, &edit).await.unwrap();
+    let updated = store
+        .update_model(&created.model_hash, &edit)
+        .await
+        .unwrap();
 
     assert!(updated.backup_api_keys().is_empty());
 }
@@ -189,11 +202,17 @@ async fn max_concurrency_per_key_round_trips_and_rejects_out_of_range() {
 
     let mut edit = model_input("model");
     edit.max_concurrency_per_key = Some(1024);
-    let updated = store.update_model(&created.model_hash, &edit).await.unwrap();
+    let updated = store
+        .update_model(&created.model_hash, &edit)
+        .await
+        .unwrap();
     assert_eq!(updated.max_concurrency_per_key, 1024);
 
     edit.max_concurrency_per_key = Some(1025);
-    let error = store.update_model(&created.model_hash, &edit).await.unwrap_err();
+    let error = store
+        .update_model(&created.model_hash, &edit)
+        .await
+        .unwrap_err();
     assert!(matches!(error, Error::Config(_)));
 }
 
@@ -206,7 +225,10 @@ async fn rotating_the_primary_key_removes_it_from_preserved_backup_keys() {
 
     let mut edit = model_input("model");
     edit.api_key = "secondary".into();
-    let updated = store.update_model(&created.model_hash, &edit).await.unwrap();
+    let updated = store
+        .update_model(&created.model_hash, &edit)
+        .await
+        .unwrap();
 
     assert!(updated.backup_api_keys().is_empty());
 }

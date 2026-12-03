@@ -41,11 +41,7 @@ async fn pool_through(through: usize) -> (tempfile::TempDir, SqlitePool) {
     (directory, pool)
 }
 
-async fn insert_model(
-    pool: &SqlitePool,
-    model_hash: &str,
-    model_type: &str,
-) -> sqlx::Result<()> {
+async fn insert_model(pool: &SqlitePool, model_hash: &str, model_type: &str) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO model_configs (
             model_hash, sort_order, display_name, model_type, base_url, use_full_url, api_key,
@@ -142,7 +138,7 @@ async fn migration_0012_preserves_models_and_llm_calls_while_allowing_gemini() {
     );
 
     // Every column added by 0008/0010/0011 must survive the table rebuild.
-    let model: (
+    type MigratedModelRow = (
         String,
         Option<String>,
         String,
@@ -154,7 +150,8 @@ async fn migration_0012_preserves_models_and_llm_calls_while_allowing_gemini() {
         i64,
         i64,
         String,
-    ) = sqlx::query_as(
+    );
+    let model: MigratedModelRow = sqlx::query_as(
         "SELECT model_type, group_name, backup_api_keys_json, max_concurrency_per_key,
                 enabled, auto_disable, disabled_reason, disabled_at_ms, sort_order,
                 use_full_url, tooltip_data
@@ -232,11 +229,12 @@ async fn migration_0012_preserves_models_and_llm_calls_while_allowing_gemini() {
 
     // The widened CHECK now accepts a native Gemini model.
     insert_model(&pool, "gemini-model", "gemini").await.unwrap();
-    let gemini_type: String =
-        sqlx::query_scalar("SELECT model_type FROM model_configs WHERE model_hash = 'gemini-model'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let gemini_type: String = sqlx::query_scalar(
+        "SELECT model_type FROM model_configs WHERE model_hash = 'gemini-model'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(gemini_type, "gemini");
 
     let index_count: i64 = sqlx::query_scalar(

@@ -192,7 +192,9 @@ impl CursorToolRuntime {
     pub(crate) async fn cancel_local_task(&self, call_id: &str) -> bool {
         let tasks = self.local_tasks.lock().await;
         let cancellation = tasks.slots.iter().find_map(|((_, key), slot)| {
-            (key.as_str() == call_id).then_some(slot.cancellation.as_ref()).flatten()
+            (key.as_str() == call_id)
+                .then_some(slot.cancellation.as_ref())
+                .flatten()
         });
         if let Some(cancellation) = cancellation {
             cancellation.cancel();
@@ -457,23 +459,47 @@ mod tests {
     #[tokio::test]
     async fn local_task_replay_is_suppressed_and_targeted_cancel_settles_once() {
         let runtime = CursorToolRuntime::default();
-        let (id, token) = runtime.reserve_local_task("call", 1).await.unwrap().unwrap();
-        assert!(runtime.reserve_local_task("call", 1).await.unwrap().is_none());
+        let (id, token) = runtime
+            .reserve_local_task("call", 1)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(runtime
+            .reserve_local_task("call", 1)
+            .await
+            .unwrap()
+            .is_none());
         assert!(runtime.cancel_local_task("call").await);
         assert!(token.is_cancelled());
         assert_eq!(runtime.finish_local_task("call", 1, id).await, Some(true));
         assert_eq!(runtime.finish_local_task("call", 1, id).await, None);
-        assert!(runtime.reserve_local_task("call", 1).await.unwrap().is_none());
-        assert!(runtime.reserve_local_task("call", 2).await.unwrap().is_some());
+        assert!(runtime
+            .reserve_local_task("call", 1)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(runtime
+            .reserve_local_task("call", 2)
+            .await
+            .unwrap()
+            .is_some());
     }
 
     #[tokio::test]
     async fn abandoning_a_local_turn_drops_results_and_never_emits_a_native_abort() {
         let runtime = CursorToolRuntime::default();
-        let (old_id, old) = runtime.reserve_local_task("call", 1).await.unwrap().unwrap();
+        let (old_id, old) = runtime
+            .reserve_local_task("call", 1)
+            .await
+            .unwrap()
+            .unwrap();
         assert!(runtime.interrupt_for_message().await.is_empty());
         assert!(old.is_cancelled());
-        let (new_id, new) = runtime.reserve_local_task("call", 1).await.unwrap().unwrap();
+        let (new_id, new) = runtime
+            .reserve_local_task("call", 1)
+            .await
+            .unwrap()
+            .unwrap();
         assert_ne!(new_id, old_id);
         assert_eq!(runtime.finish_local_task("call", 1, old_id).await, None);
         assert!(!new.is_cancelled());
@@ -481,6 +507,11 @@ mod tests {
         assert!(new.is_cancelled());
         assert_eq!(runtime.finish_local_task("call", 1, new_id).await, None);
         assert!(runtime.reserve_local_task("another", 2).await.is_err());
-        assert!(runtime.next_run().reserve_local_task("call", 1).await.unwrap().is_some());
+        assert!(runtime
+            .next_run()
+            .reserve_local_task("call", 1)
+            .await
+            .unwrap()
+            .is_some());
     }
 }

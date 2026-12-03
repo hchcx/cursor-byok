@@ -40,8 +40,8 @@ node .github/scripts/desktop-version.mjs set 1.0.3
 
 1. 发布工作流比较本次推送前后的版本，并验证五个版本文件一致。
 2. 版本不变时跳过发布；版本降低或版本文件不一致时直接失败。
-3. 版本提升时构建 Windows、Linux、macOS 更新包，签名并上传为草稿 Release。
-4. 所有平台成功、更新清单上传完成后，才发布为 GitHub 最新正式 Release。
+3. 版本提升时构建 Windows 安装包及便携更新包，签名并上传为草稿 Release。
+4. 构建完成、更新清单上传完成后，才发布为 GitHub 最新正式 Release。
 5. 等待 Actions 的 `Release desktop app` 成功后，在已安装的 fork 客户端点击“检查更新”，确认下载并安装。
 
 仅推送代码、保留相同版本号，不会发布新版本。发布耗时取决于 GitHub Actions 的构建队列和各平台构建速度，推送后立即检查可能还没有更新。

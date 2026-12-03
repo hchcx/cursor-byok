@@ -74,7 +74,9 @@ pub async fn set_enabled(
     Json(input): Json<ModelEnabled>,
 ) -> Result<Json<ModelConfig>> {
     Ok(Json(
-        service.set_model_enabled(&model_hash, input.enabled).await?,
+        service
+            .set_model_enabled(&model_hash, input.enabled)
+            .await?,
     ))
 }
 

@@ -215,9 +215,7 @@ impl GeminiStreamState {
                 .and_then(Value::as_str)
                 .filter(|id| !id.is_empty())
                 .map(str::to_owned)
-                .unwrap_or_else(|| {
-                    format!("gemini_{}_{}", self.provider_call_index, index)
-                });
+                .unwrap_or_else(|| format!("gemini_{}_{}", self.provider_call_index, index));
             if !self.seen_call_ids.insert(call_id.clone()) {
                 // The same functionCall part repeated in another stream chunk is the
                 // same tool call, not a second invocation.
@@ -225,8 +223,7 @@ impl GeminiStreamState {
             }
             self.next_tool_index += 1;
             if let Some(signature) = signature {
-                self.tool_signatures
-                    .insert(index, signature.to_owned());
+                self.tool_signatures.insert(index, signature.to_owned());
             }
             let args = call.get("args").cloned().unwrap_or_else(|| json!({}));
             let arguments = match &args {
@@ -379,7 +376,9 @@ fn gemini_contents(messages: &[ProjectedMessage]) -> Result<Vec<Value>> {
                 "model",
                 gemini_assistant_parts(text, replay_state.as_ref(), calls),
             ),
-            ProjectedContent::ToolResult(result) => ("user", vec![gemini_function_response(result)]),
+            ProjectedContent::ToolResult(result) => {
+                ("user", vec![gemini_function_response(result)])
+            }
         };
         if parts.is_empty() {
             continue;
@@ -517,7 +516,7 @@ fn gemini_generation_config(
     if let Some(thinking) = gemini_thinking_config(model) {
         config.insert("thinkingConfig".into(), thinking);
     }
-    (!config.is_empty()).then(|| Value::Object(config))
+    (!config.is_empty()).then_some(Value::Object(config))
 }
 
 fn gemini_thinking_config(model: &ModelSpec) -> Option<Value> {
@@ -601,9 +600,7 @@ fn thinking_levels(model_id: &str) -> ThinkingLevels {
             medium: false,
             xhigh: false,
         }
-    } else if model_id.starts_with("gemini-4-neon")
-        || model_id.starts_with("gemini-4-hydrogen")
-    {
+    } else if model_id.starts_with("gemini-4-neon") || model_id.starts_with("gemini-4-hydrogen") {
         // Gemini 4 Neon/Hydrogen：low / medium / high / xhigh。
         ThinkingLevels {
             minimal: false,
@@ -655,9 +652,7 @@ fn thinking_levels(model_id: &str) -> ThinkingLevels {
     }
 }
 
-pub(crate) fn supported_thinking_efforts(
-    model_id: &str,
-) -> Vec<(&'static str, &'static str)> {
+pub(crate) fn supported_thinking_efforts(model_id: &str) -> Vec<(&'static str, &'static str)> {
     let levels = thinking_levels(model_id);
     let mut efforts = Vec::with_capacity(5);
     if levels.minimal {
@@ -753,11 +748,24 @@ fn map_gemini_finish(
             FinishReason::Stop
         }),
         "MAX_TOKENS" | "CONTINUATION" => Ok(FinishReason::Length),
-        "SAFETY" | "RECITATION" | "LANGUAGE" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII"
-        | "IMAGE_SAFETY" | "IMAGE_PROHIBITED_CONTENT" | "IMAGE_OTHER" | "NO_IMAGE"
-        | "IMAGE_RECITATION" | "PUP_LIMITED_DISABLED" => Ok(FinishReason::Stop),
-        "MALFORMED_FUNCTION_CALL" | "UNEXPECTED_TOOL_CALL" | "TOO_MANY_TOOL_CALLS"
-        | "MISSING_THOUGHT_SIGNATURE" | "MALFORMED_RESPONSE" | "ESCALATION" => {
+        "SAFETY"
+        | "RECITATION"
+        | "LANGUAGE"
+        | "BLOCKLIST"
+        | "PROHIBITED_CONTENT"
+        | "SPII"
+        | "IMAGE_SAFETY"
+        | "IMAGE_PROHIBITED_CONTENT"
+        | "IMAGE_OTHER"
+        | "NO_IMAGE"
+        | "IMAGE_RECITATION"
+        | "PUP_LIMITED_DISABLED" => Ok(FinishReason::Stop),
+        "MALFORMED_FUNCTION_CALL"
+        | "UNEXPECTED_TOOL_CALL"
+        | "TOO_MANY_TOOL_CALLS"
+        | "MISSING_THOUGHT_SIGNATURE"
+        | "MALFORMED_RESPONSE"
+        | "ESCALATION" => {
             let detail = finish_message
                 .filter(|message| !message.is_empty())
                 .map(|message| format!(": {message}"))
@@ -791,9 +799,7 @@ pub(crate) fn gemini_usage(value: &Value) -> Usage {
         context_input_tokens: input_tokens,
         output_tokens,
         total_tokens: value.get("totalTokenCount").and_then(Value::as_u64),
-        cache_read_tokens: value
-            .get("cachedContentTokenCount")
-            .and_then(Value::as_u64),
+        cache_read_tokens: value.get("cachedContentTokenCount").and_then(Value::as_u64),
         cache_write_tokens: None,
         reasoning_tokens: thoughts_tokens,
     }
@@ -950,10 +956,16 @@ mod tests {
 
         let body = gemini_request_body(&invocation.request, &config()).unwrap();
 
-        assert_eq!(body["systemInstruction"]["parts"][0]["text"], "system rules");
+        assert_eq!(
+            body["systemInstruction"]["parts"][0]["text"],
+            "system rules"
+        );
         assert_eq!(body["contents"].as_array().unwrap().len(), 3);
         assert_eq!(body["contents"][0]["role"], "user");
-        assert_eq!(body["contents"][0]["parts"][1]["inlineData"]["data"], "AQID");
+        assert_eq!(
+            body["contents"][0]["parts"][1]["inlineData"]["data"],
+            "AQID"
+        );
         assert_eq!(body["contents"][1]["role"], "model");
         assert_eq!(body["contents"][1]["parts"][1]["thoughtSignature"], "SIG-A");
         assert!(body["contents"][1]["parts"][2]
@@ -961,8 +973,14 @@ mod tests {
             .is_none());
         assert_eq!(body["contents"][2]["role"], "user");
         assert_eq!(body["contents"][2]["parts"].as_array().unwrap().len(), 2);
-        assert_eq!(body["contents"][2]["parts"][0]["functionResponse"]["id"], "call-0");
-        assert_eq!(body["contents"][2]["parts"][1]["functionResponse"]["id"], "call-1");
+        assert_eq!(
+            body["contents"][2]["parts"][0]["functionResponse"]["id"],
+            "call-0"
+        );
+        assert_eq!(
+            body["contents"][2]["parts"][1]["functionResponse"]["id"],
+            "call-1"
+        );
         assert_eq!(
             body["tools"][0]["functionDeclarations"][0]["parametersJsonSchema"],
             json!({
@@ -1011,10 +1029,13 @@ mod tests {
 
         let parts = gemini_assistant_parts("answer", Some(&state), &[]);
 
-        assert_eq!(parts, vec![json!({
-            "text": "answer",
-            "thoughtSignature": "SIG-T",
-        })]);
+        assert_eq!(
+            parts,
+            vec![json!({
+                "text": "answer",
+                "thoughtSignature": "SIG-T",
+            })]
+        );
     }
 
     #[test]
@@ -1226,8 +1247,8 @@ mod tests {
             map_gemini_finish("SOMETHING_NEW", true, None).unwrap(),
             FinishReason::ToolUse
         );
-        let error = map_gemini_finish("MALFORMED_FUNCTION_CALL", false, Some("bad args"))
-            .unwrap_err();
+        let error =
+            map_gemini_finish("MALFORMED_FUNCTION_CALL", false, Some("bad args")).unwrap_err();
         assert!(matches!(
             error,
             Error::Provider(message)
@@ -1259,7 +1280,10 @@ mod tests {
         assert_eq!(part["functionResponse"]["id"], "call-1");
         assert_eq!(part["functionResponse"]["response"]["error"], "boom");
         assert!(part["functionResponse"]["response"].get("result").is_none());
-        assert_eq!(part["functionResponse"]["parts"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            part["functionResponse"]["parts"].as_array().unwrap().len(),
+            1
+        );
         assert_eq!(
             part["functionResponse"]["parts"][0]["inlineData"]["data"],
             "CQk="
@@ -1283,8 +1307,14 @@ mod tests {
     #[test]
     fn thinking_levels_are_clamped_to_each_models_documented_support() {
         assert_eq!(gemini_thinking_level("gemini-3-pro-preview", "low"), "LOW");
-        assert_eq!(gemini_thinking_level("gemini-3-pro-preview", "medium"), "HIGH");
-        assert_eq!(gemini_thinking_level("gemini-3-pro-preview", "xhigh"), "HIGH");
+        assert_eq!(
+            gemini_thinking_level("gemini-3-pro-preview", "medium"),
+            "HIGH"
+        );
+        assert_eq!(
+            gemini_thinking_level("gemini-3-pro-preview", "xhigh"),
+            "HIGH"
+        );
         assert_eq!(
             gemini_thinking_level("gemini-3.1-pro-preview", "medium"),
             "MEDIUM"
@@ -1330,7 +1360,10 @@ mod tests {
         );
         // 未在官方表格列出的图像型号（如 Nano Banana Pro）只发 high。
         assert_eq!(gemini_thinking_level("gemini-3-pro-image", "low"), "HIGH");
-        assert_eq!(gemini_thinking_level("gemini-3-pro-image", "medium"), "HIGH");
+        assert_eq!(
+            gemini_thinking_level("gemini-3-pro-image", "medium"),
+            "HIGH"
+        );
         // 官方表格未列出的型号只发所有型号都合法的 high。
         assert_eq!(gemini_thinking_level("gemini-3.7-flash", "low"), "HIGH");
         assert_eq!(gemini_thinking_level("gemini-3.7-flash", "minimal"), "HIGH");

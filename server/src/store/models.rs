@@ -5,8 +5,7 @@ use sqlx::{Row, Sqlite, Transaction};
 
 use crate::{
     model::{
-        model_hash, normalize_model_input, BackupApiKeys, ModelConfig, ModelConfigInput,
-        ModelType,
+        model_hash, normalize_model_input, BackupApiKeys, ModelConfig, ModelConfigInput, ModelType,
     },
     Error, Result,
 };
@@ -230,11 +229,13 @@ impl Store {
             .execute(&self.pool)
             .await?
         } else {
-            sqlx::query("UPDATE model_configs SET enabled = 0, updated_at_ms = ? WHERE model_hash = ?")
-                .bind(now)
-                .bind(hash)
-                .execute(&self.pool)
-                .await?
+            sqlx::query(
+                "UPDATE model_configs SET enabled = 0, updated_at_ms = ? WHERE model_hash = ?",
+            )
+            .bind(now)
+            .bind(hash)
+            .execute(&self.pool)
+            .await?
         };
         if result.rows_affected() != 1 {
             return Err(Error::RunNotFound(format!("model {hash}")));
@@ -414,10 +415,10 @@ fn model_from_row(row: sqlx::sqlite::SqliteRow) -> Result<ModelConfig> {
         backup_api_keys: BackupApiKeys::from_strings(serde_json::from_str(
             row.try_get::<String, _>("backup_api_keys_json")?.as_str(),
         )?),
-        max_concurrency_per_key: u32::try_from(
-            row.try_get::<i64, _>("max_concurrency_per_key")?,
-        )
-        .map_err(|_| Error::Config("max_concurrency_per_key is out of range".into()))?,
+        max_concurrency_per_key: u32::try_from(row.try_get::<i64, _>("max_concurrency_per_key")?)
+            .map_err(|_| {
+            Error::Config("max_concurrency_per_key is out of range".into())
+        })?,
         enabled: row.try_get::<i64, _>("enabled")? != 0,
         auto_disable: row.try_get::<i64, _>("auto_disable")? != 0,
         disabled_reason: row.try_get("disabled_reason")?,

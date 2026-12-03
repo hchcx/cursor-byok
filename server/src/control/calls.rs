@@ -62,7 +62,9 @@ pub(super) async fn compare(
             .iter()
             .any(|id| id.is_empty() || id.len() > 1024)
     {
-        return Err(Error::Config("select two different recorded requests".into()));
+        return Err(Error::Config(
+            "select two different recorded requests".into(),
+        ));
     }
     let (left, right) = tokio::try_join!(
         service.recorded_request_body(&query.left),
@@ -100,11 +102,17 @@ fn request_shape(body: &Value) -> Option<RequestShape> {
         if let Some(items) = value.as_array() {
             Some(items.len())
         } else {
-            value.as_str().map(|text| if text.is_empty() { 0 } else { 1 })
+            value
+                .as_str()
+                .map(|text| if text.is_empty() { 0 } else { 1 })
         }
     };
     Some(RequestShape {
-        fields: FIELDS.iter().copied().filter(|field| object.contains_key(*field)).collect(),
+        fields: FIELDS
+            .iter()
+            .copied()
+            .filter(|field| object.contains_key(*field))
+            .collect(),
         input_count: ["messages", "input", "contents"]
             .into_iter()
             .find_map(|field| object.get(field).and_then(count)),
@@ -151,7 +159,10 @@ mod tests {
             "stream": true
         });
         let shape = serde_json::to_value(request_shape(&body).unwrap()).unwrap();
-        assert_eq!(shape["fields"], json!(["model", "messages", "tools", "stream"]));
+        assert_eq!(
+            shape["fields"],
+            json!(["model", "messages", "tools", "stream"])
+        );
         assert_eq!(shape["input_count"], 1);
         assert_eq!(shape["tool_count"], 1);
         assert_eq!(shape["streaming"], true);

@@ -15,8 +15,8 @@ use crate::{
         },
         compile::{
             background_completion_projection, compile_background_completion, compile_execute_plan,
-            compile_injection, compile_user_message_action, plan_projection, CursorRunContext,
-            RuntimeAction,
+            compile_injection, compile_user_message_action, plan_projection, synthetic_message_id,
+            CursorRunContext, RuntimeAction,
         },
         prompting::PromptCompiler,
         protocol::events,
@@ -853,16 +853,21 @@ impl ConversationOutput {
 
     async fn forward_user_message(
         &mut self,
-        action: pb::UserMessageAction,
+        mut action: pb::UserMessageAction,
         active_round: Option<&ToolRoundId>,
         active_tool_calls: &HashSet<String>,
         completions: &HashMap<String, ToolCompletion>,
         interrupted_rounds: &mut HashSet<ToolRoundId>,
         interrupted_tool_calls: &mut HashSet<String>,
     ) -> Result<()> {
-        let user_message = action.user_message.clone().ok_or_else(|| {
+        let user_message = action.user_message.as_mut().ok_or_else(|| {
             Error::Protocol("Cursor user message action has no UserMessage".into())
         })?;
+        if user_message.message_id.is_empty() {
+            user_message.message_id =
+                synthetic_message_id("user", &user_message.text, user_message.mode);
+        }
+        let user_message = user_message.clone();
         let injection_id = format!("user-message:{}", user_message.message_id);
         let message = compile_user_message_action(
             &action,
@@ -983,7 +988,9 @@ impl ConversationOutput {
                 .await;
             if matches!(result, CommandResult::RunClosing | CommandResult::RunEnded) {
                 let _ = handle
-                    .command(super::TransportCommand::BackgroundWake { action })
+                    .command(super::TransportCommand::BackgroundWake {
+                        action: Box::new(action),
+                    })
                     .await;
             }
         });

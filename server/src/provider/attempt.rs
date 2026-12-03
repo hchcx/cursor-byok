@@ -59,10 +59,7 @@ where
         });
     }
     let bytes = bytes?;
-    let message = format!(
-        "{label} {status}: {}",
-        String::from_utf8_lossy(&bytes)
-    );
+    let message = format!("{label} {status}: {}", String::from_utf8_lossy(&bytes));
     // 只有 401/403/404 且响应体是官方错误对象时才保留结构化分类；
     // 其余状态或纯文本错误继续使用普通供应商错误，绝不根据文案推断。
     if let Some(rejection) = structured_rejection(status, &bytes, message.clone()) {
@@ -215,7 +212,10 @@ mod tests {
     #[test]
     fn retry_after_accepts_delay_seconds() {
         let now = fixed_now();
-        assert_eq!(parse_retry_after("120", now), Some(Duration::from_secs(120)));
+        assert_eq!(
+            parse_retry_after("120", now),
+            Some(Duration::from_secs(120))
+        );
         assert_eq!(parse_retry_after(" 5 ", now), Some(Duration::from_secs(5)));
         assert_eq!(parse_retry_after("0", now), Some(Duration::ZERO));
     }
@@ -233,7 +233,10 @@ mod tests {
     fn retry_after_accepts_http_date() {
         let now = fixed_now();
         let value = httpdate::fmt_http_date(now + Duration::from_secs(90));
-        assert_eq!(parse_retry_after(&value, now), Some(Duration::from_secs(90)));
+        assert_eq!(
+            parse_retry_after(&value, now),
+            Some(Duration::from_secs(90))
+        );
     }
 
     #[test]
@@ -278,8 +281,7 @@ mod tests {
 
     #[tokio::test]
     async fn too_many_requests_without_retry_after_is_none() {
-        let url =
-            server(b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 4\r\n\r\nslow").await;
+        let url = server(b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 4\r\n\r\nslow").await;
         let client = reqwest::Client::new();
         let error = send_once("test", || client.get(&url), &CancellationToken::new(), None)
             .await
@@ -319,9 +321,14 @@ mod tests {
         )
         .await;
         let client = reqwest::Client::new();
-        let error = send_once("Gemini", || client.get(&url), &CancellationToken::new(), None)
-            .await
-            .unwrap_err();
+        let error = send_once(
+            "Gemini",
+            || client.get(&url),
+            &CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap_err();
         let Error::ProviderRejected(rejection) = error else {
             panic!("expected a structured provider rejection");
         };
@@ -337,9 +344,14 @@ mod tests {
         )
         .await;
         let client = reqwest::Client::new();
-        let error = send_once("Gemini", || client.get(&url), &CancellationToken::new(), None)
-            .await
-            .unwrap_err();
+        let error = send_once(
+            "Gemini",
+            || client.get(&url),
+            &CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap_err();
         let Error::ProviderRejected(rejection) = error else {
             panic!("expected a structured provider rejection");
         };
@@ -354,28 +366,39 @@ mod tests {
         )
         .await;
         let client = reqwest::Client::new();
-        let error = send_once("OpenAI Chat", || client.get(&url), &CancellationToken::new(), None)
-            .await
-            .unwrap_err();
+        let error = send_once(
+            "OpenAI Chat",
+            || client.get(&url),
+            &CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap_err();
         let Error::ProviderRejected(rejection) = error else {
             panic!("expected a structured provider rejection");
         };
         assert_eq!(rejection.status, 401);
-        assert_eq!(rejection.error_type.as_deref(), Some("invalid_request_error"));
+        assert_eq!(
+            rejection.error_type.as_deref(),
+            Some("invalid_request_error")
+        );
         assert_eq!(rejection.error_code.as_deref(), Some("invalid_api_key"));
         assert_eq!(rejection.auto_disable_reason(), Some("invalid_api_key"));
     }
 
     #[tokio::test]
     async fn unstructured_404_stays_a_generic_provider_error() {
-        let url = server(
-            b"HTTP/1.1 404 Not Found\r\nContent-Length: 17\r\n\r\nroute not found!!",
-        )
-        .await;
+        let url =
+            server(b"HTTP/1.1 404 Not Found\r\nContent-Length: 17\r\n\r\nroute not found!!").await;
         let client = reqwest::Client::new();
-        let error = send_once("OpenAI Chat", || client.get(&url), &CancellationToken::new(), None)
-            .await
-            .unwrap_err();
+        let error = send_once(
+            "OpenAI Chat",
+            || client.get(&url),
+            &CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(error, Error::Provider(message) if message.contains("404")));
     }
 
@@ -386,9 +409,14 @@ mod tests {
         )
         .await;
         let client = reqwest::Client::new();
-        let error = send_once("OpenAI Chat", || client.get(&url), &CancellationToken::new(), None)
-            .await
-            .unwrap_err();
+        let error = send_once(
+            "OpenAI Chat",
+            || client.get(&url),
+            &CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap_err();
         let Error::ProviderRejected(rejection) = error else {
             panic!("expected a structured provider rejection");
         };

@@ -88,7 +88,10 @@ impl ToolDispatcher {
         }
     }
 
-    pub(crate) fn with_local_tasks(mut self, scheduler: Option<local_task::LocalTaskScheduler>) -> Self {
+    pub(crate) fn with_local_tasks(
+        mut self,
+        scheduler: Option<local_task::LocalTaskScheduler>,
+    ) -> Self {
         self.local_tasks = scheduler;
         self
     }
@@ -219,7 +222,10 @@ impl ToolDispatcher {
             )
             .await?
             else {
-                return Ok(DispatchedTool { messages: Vec::new(), completion: None });
+                return Ok(DispatchedTool {
+                    messages: Vec::new(),
+                    completion: None,
+                });
             };
             started
         } else {

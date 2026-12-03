@@ -32,10 +32,7 @@ impl ProviderRejection {
     /// - 404 只在带有模型级错误码时停用；Anthropic 的通用 `not_found_error`
     ///   无法区分路由 404 和模型不存在，因此不参与自动停用。
     pub fn auto_disable_reason(&self) -> Option<&'static str> {
-        let kind = self
-            .error_type
-            .as_deref()
-            .map(str::to_ascii_lowercase);
+        let kind = self.error_type.as_deref().map(str::to_ascii_lowercase);
         let code = self.error_code.as_deref().map(str::to_ascii_lowercase);
         let kind = kind.as_deref();
         let code = code.as_deref();
@@ -114,7 +111,9 @@ impl IntoResponse for Error {
                 StatusCode::BAD_REQUEST
             }
             Self::RunNotFound(_) => StatusCode::NOT_FOUND,
-            Self::Provider(_) | Self::ProviderRateLimited { .. } | Self::ProviderRejected(_)
+            Self::Provider(_)
+            | Self::ProviderRateLimited { .. }
+            | Self::ProviderRejected(_)
             | Self::Http(_) => StatusCode::BAD_GATEWAY,
             Self::Cancelled => StatusCode::CONFLICT,
             Self::Store(_)

@@ -26,7 +26,7 @@ pub enum TransportCommand {
         finish: RunFinish,
     },
     BackgroundWake {
-        action: pb::BackgroundTaskCompletionAction,
+        action: Box<pb::BackgroundTaskCompletionAction>,
     },
     Disconnect,
 }

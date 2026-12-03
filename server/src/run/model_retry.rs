@@ -111,6 +111,9 @@ mod tests {
             retry_delay(&limited, 2, 0, Duration::from_secs(10)),
             Some(MODEL_RETRY_DELAY)
         );
-        assert_eq!(retry_delay(&failure(true), 1, 1, MAX_MODEL_RETRY_WAIT), None);
+        assert_eq!(
+            retry_delay(&failure(true), 1, 1, MAX_MODEL_RETRY_WAIT),
+            None
+        );
     }
 }

@@ -15,11 +15,11 @@ use cursor_server::{
     },
     cursor::{TransportCommand, TransportParent, TransportRegistry},
     model::{
-        ConversationId, MessageContent, ModelSpec, PreparedRun, PromptSpec, Role, RunAction,
-        RunId, RunKind,
+        ConversationId, MessageContent, ModelSpec, PreparedRun, PromptSpec, Role, RunAction, RunId,
+        RunKind,
     },
     provider::{FinishReason, ModelEvent},
-    run::{self, RunEngine, RunEvent, RunHandle, RunOutcome, RunFailure, RunSession},
+    run::{self, RunEngine, RunEvent, RunFailure, RunHandle, RunOutcome, RunSession},
     store::Store,
     Error,
 };
@@ -722,7 +722,11 @@ async fn rate_limited_beyond_the_retry_budget_fails_immediately_without_a_retry_
     let engine = tokio::spawn({
         let store = store.clone();
         let provider = Arc::new(provider.clone());
-        async move { RunEngine::new(store, provider).run(prepared, port, cancellation).await }
+        async move {
+            RunEngine::new(store, provider)
+                .run(prepared, port, cancellation)
+                .await
+        }
     });
 
     let (outcome, retries) = tokio::time::timeout(
@@ -769,7 +773,11 @@ async fn rate_limited_within_the_retry_budget_cancels_during_the_wait_without_a_
     let engine = tokio::spawn({
         let store = store.clone();
         let provider = Arc::new(provider.clone());
-        async move { RunEngine::new(store, provider).run(prepared, port, cancellation).await }
+        async move {
+            RunEngine::new(store, provider)
+                .run(prepared, port, cancellation)
+                .await
+        }
     });
 
     let (outcome, retries) = tokio::time::timeout(

@@ -204,9 +204,9 @@ fn background_completion_uses_the_supplied_request_context() {
     let completion = pb::BackgroundTaskCompletionAction::decode(&[0x1a, 0x00][..]).unwrap();
     let request = pb::AgentRunRequest {
         action: Some(pb::ConversationAction {
-            action: Some(pb::conversation_action::Action::BackgroundTaskCompletionAction(
-                completion,
-            )),
+            action: Some(
+                pb::conversation_action::Action::BackgroundTaskCompletionAction(completion),
+            ),
             ..Default::default()
         }),
         ..Default::default()

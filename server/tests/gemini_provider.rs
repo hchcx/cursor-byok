@@ -108,7 +108,10 @@ async fn router_sends_one_gemini_request_with_the_key_header_only() {
     input.reasoning_effort = Some("high".into());
     input.max_completion_tokens = Some(1234);
     let gemini = store.create_model(&input).await.unwrap();
-    assert_eq!(gemini.provider_type(), cursor_server::model::ProviderType::Gemini);
+    assert_eq!(
+        gemini.provider_type(),
+        cursor_server::model::ProviderType::Gemini
+    );
 
     let runtime = PluginRuntime::managed().unwrap();
     let plugins = PluginRegistry::managed(store.clone(), runtime, "0.1.0".into()).unwrap();

@@ -78,7 +78,7 @@ pub(crate) async fn compile_user_message_action(
         super::run::mode_from_proto(mode)?,
         user,
         action.request_context.as_ref().unwrap_or(&empty_context),
-        &action_context.join("\\n\\n"),
+        &action_context.join("\n\n"),
         compiler,
         blobs,
     )

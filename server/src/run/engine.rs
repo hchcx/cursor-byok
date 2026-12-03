@@ -14,10 +14,8 @@ use crate::{
 };
 
 use super::{
-    consume_model_cycle,
-    model_retry::retry_delay,
-    CommitBarrier, CommitCause, MessagesCommitted, RunCommand, RunEvent, RunFailure, RunOutcome,
-    RunPort,
+    consume_model_cycle, model_retry::retry_delay, CommitBarrier, CommitCause, MessagesCommitted,
+    RunCommand, RunEvent, RunFailure, RunOutcome, RunPort,
 };
 
 pub struct RunEngine {

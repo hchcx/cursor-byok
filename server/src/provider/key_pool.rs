@@ -146,8 +146,9 @@ impl ModelKeyPool {
                 }
                 Selection::Cooling(wait) => {
                     return Err(Error::ProviderRateLimited {
-                        message: "429 Too Many Requests: all configured model API keys are cooling down"
-                            .into(),
+                        message:
+                            "429 Too Many Requests: all configured model API keys are cooling down"
+                                .into(),
                         retry_after: Some(wait),
                     });
                 }
@@ -190,7 +191,8 @@ impl ModelState {
         for index in order {
             let lane = self.lanes.entry(candidates[index]).or_default();
             if let Some(wait) = lane.remaining_cooldown(now) {
-                earliest_cooldown = Some(earliest_cooldown.map_or(wait, |earliest| earliest.min(wait)));
+                earliest_cooldown =
+                    Some(earliest_cooldown.map_or(wait, |earliest| earliest.min(wait)));
             } else if limit != 0 && lane.active >= limit {
                 busy = true;
             } else {
@@ -220,7 +222,9 @@ impl KeyLease {
 
     pub(crate) fn succeeded(&self) {
         let Some(slot) = &self.slot else { return };
-        let Some(conversation) = slot.conversation else { return };
+        let Some(conversation) = slot.conversation else {
+            return;
+        };
         let now = Instant::now();
         let mut state = slot
             .model
@@ -288,7 +292,10 @@ impl KeyLease {
     pub(crate) fn redact_error(&self, error: Error) -> Error {
         match error {
             Error::Provider(message) => Error::Provider(self.redact(message)),
-            Error::ProviderRateLimited { message, retry_after } => Error::ProviderRateLimited {
+            Error::ProviderRateLimited {
+                message,
+                retry_after,
+            } => Error::ProviderRateLimited {
                 message: self.redact(message),
                 retry_after,
             },
@@ -339,18 +346,27 @@ mod tests {
         let pool = ModelKeyPool::default();
         let token = CancellationToken::new();
         let keys = ["primary", "backup"];
-        let first = pool.acquire_from("model", &keys, 0, Some("first"), &token)
-            .await.unwrap().unwrap();
+        let first = pool
+            .acquire_from("model", &keys, 0, Some("first"), &token)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(first.api_key(), "primary");
         first.succeeded();
         drop(first);
-        let second = pool.acquire_from("model", &keys, 0, Some("second"), &token)
-            .await.unwrap().unwrap();
+        let second = pool
+            .acquire_from("model", &keys, 0, Some("second"), &token)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(second.api_key(), "backup");
         second.succeeded();
         drop(second);
-        let resumed = pool.acquire_from("model", &keys, 0, Some("second"), &token)
-            .await.unwrap().unwrap();
+        let resumed = pool
+            .acquire_from("model", &keys, 0, Some("second"), &token)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(resumed.api_key(), "backup");
     }
 
@@ -385,7 +401,11 @@ mod tests {
         tokio::pin!(waiting);
         assert!(futures_util::poll!(waiting.as_mut()).is_pending());
         drop(held);
-        let lease = tokio::time::timeout(Duration::from_secs(1), waiting).await.unwrap().unwrap().unwrap();
+        let lease = tokio::time::timeout(Duration::from_secs(1), waiting)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
         assert_eq!(lease.api_key(), "primary");
     }
 
@@ -394,13 +414,19 @@ mod tests {
         let pool = ModelKeyPool::default();
         let token = CancellationToken::new();
         let keys = ["primary", "backup"];
-        let first = pool.acquire_from("model", &keys, 0, Some("same"), &token)
-            .await.unwrap().unwrap();
+        let first = pool
+            .acquire_from("model", &keys, 0, Some("same"), &token)
+            .await
+            .unwrap()
+            .unwrap();
         first.succeeded();
         first.rate_limited(Some(Duration::from_secs(600)));
         drop(first);
-        let next = pool.acquire_from("model", &keys, 0, Some("same"), &token)
-            .await.unwrap().unwrap();
+        let next = pool
+            .acquire_from("model", &keys, 0, Some("same"), &token)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(next.api_key(), "backup");
         next.rate_limited(Some(Duration::from_secs(600)));
         drop(next);

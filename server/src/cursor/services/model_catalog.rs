@@ -541,11 +541,12 @@ fn model_variants(
         efforts.iter().copied().map(Some).collect()
     };
     let fast_options = if include_fast {
-        vec![false, true]
+        vec![Some(false), Some(true)]
     } else {
-        vec![false]
+        vec![None]
     };
-    let mut variants = Vec::with_capacity(contexts.len() * effort_options.len() * fast_options.len());
+    let mut variants =
+        Vec::with_capacity(contexts.len() * effort_options.len() * fast_options.len());
     for (context, context_name) in contexts {
         for effort in &effort_options {
             for fast in fast_options.iter().copied() {
@@ -557,7 +558,6 @@ fn model_variants(
                     context_name,
                     *effort,
                     fast,
-                    include_fast,
                 ));
             }
         }
@@ -572,8 +572,7 @@ fn model_variant(
     context: &str,
     context_name: &str,
     effort: Option<(&str, &str)>,
-    fast: bool,
-    include_fast: bool,
+    fast: Option<bool>,
 ) -> ModelVariant {
     let mut suffix = Vec::with_capacity(3);
     if context != DEFAULT_CONTEXT {
@@ -582,7 +581,7 @@ fn model_variant(
     if let Some((_, effort_name)) = effort {
         suffix.push(effort_name);
     }
-    if include_fast && fast {
+    if fast == Some(true) {
         suffix.push("Fast");
     }
     let suffix = suffix.join(" ");
@@ -593,8 +592,9 @@ fn model_variant(
             "{display_name} <span style=\"color: var(--cursor-text-tertiary);\">{suffix}</span>"
         )
     };
-    let is_default =
-        context == DEFAULT_CONTEXT && !fast && effort.is_none_or(|(effort, _)| effort == "high");
+    let is_default = context == DEFAULT_CONTEXT
+        && fast != Some(true)
+        && effort.is_none_or(|(effort, _)| effort == "high");
     let mut parameter_values = vec![ModelParameterValue {
         id: "context".into(),
         value: context.into(),
@@ -605,7 +605,7 @@ fn model_variant(
             value: effort.into(),
         });
     }
-    if include_fast {
+    if let Some(fast) = fast {
         parameter_values.push(ModelParameterValue {
             id: "fast".into(),
             value: fast.to_string(),
@@ -619,22 +619,22 @@ fn model_variant(
         is_default_non_max_config: is_default.then_some(true),
         tooltip_data: Some(tooltip.clone()),
         display_name_outside_picker: Some(display_name),
-        variant_string_representation: Some(match (effort, include_fast) {
-            (Some((effort, _)), true) => {
+        variant_string_representation: Some(match (effort, fast) {
+            (Some((effort, _)), Some(fast)) => {
                 format!("{name}[context={context},reasoning={effort},fast={fast}]")
             }
-            (Some((effort, _)), false) => {
+            (Some((effort, _)), None) => {
                 format!("{name}[context={context},reasoning={effort}]")
             }
-            (None, true) => format!("{name}[context={context},fast={fast}]"),
-            (None, false) => format!("{name}[context={context}]"),
+            (None, Some(fast)) => format!("{name}[context={context},fast={fast}]"),
+            (None, None) => format!("{name}[context={context}]"),
         }),
         legacy_slug: Some(format!(
             "{name}-{context}{}{}",
             effort
                 .map(|(effort, _)| format!("-{effort}"))
                 .unwrap_or_default(),
-            if include_fast && fast { "-fast" } else { "" }
+            if fast == Some(true) { "-fast" } else { "" }
         )),
     }
 }

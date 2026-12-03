@@ -179,8 +179,15 @@ impl ControlService {
         })
     }
 
-    pub(super) async fn recorded_request_body(&self, call_id: &str) -> Result<Option<serde_json::Value>> {
-        Ok(self.store.llm_call_request(call_id).await?.map(|request| request.body))
+    pub(super) async fn recorded_request_body(
+        &self,
+        call_id: &str,
+    ) -> Result<Option<serde_json::Value>> {
+        Ok(self
+            .store
+            .llm_call_request(call_id)
+            .await?
+            .map(|request| request.body))
     }
 
     pub fn cursor_harness(&self) -> &CursorHarness {
@@ -1184,9 +1191,7 @@ async fn gemini_models(
     let mut page_token = None::<String>;
     let mut found = Vec::new();
     loop {
-        let mut request = client
-            .get(url.clone())
-            .query(&[("pageSize", "1000")]);
+        let mut request = client.get(url.clone()).query(&[("pageSize", "1000")]);
         if !api_key.is_empty() {
             request = request.header("x-goog-api-key", api_key);
         }
@@ -1213,9 +1218,9 @@ async fn gemini_models(
                         .get("supportedGenerationMethods")
                         .and_then(serde_json::Value::as_array)
                         .is_none_or(|methods| {
-                            methods.iter().any(|method| {
-                                method.as_str() == Some("generateContent")
-                            })
+                            methods
+                                .iter()
+                                .any(|method| method.as_str() == Some("generateContent"))
                         })
                 })
                 .filter_map(|model| model.get("name").and_then(serde_json::Value::as_str))

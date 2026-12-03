@@ -113,16 +113,14 @@ impl LocalTaskScheduler {
         invocation: ModelInvocation,
         cancellation: &CancellationToken,
     ) -> Result<String, String> {
-        let _inflight = match tokio::time::timeout_at(
-            deadline,
-            Arc::clone(&self.inflight).acquire_owned(),
-        )
-        .await
-        {
-            Ok(Ok(permit)) => permit,
-            Ok(Err(_)) => return Err(MODEL_FAILED.to_owned()),
-            Err(_) => return Err(TIMED_OUT.to_owned()),
-        };
+        let _inflight =
+            match tokio::time::timeout_at(deadline, Arc::clone(&self.inflight).acquire_owned())
+                .await
+            {
+                Ok(Ok(permit)) => permit,
+                Ok(Err(_)) => return Err(MODEL_FAILED.to_owned()),
+                Err(_) => return Err(TIMED_OUT.to_owned()),
+            };
 
         let stream = self.provider.stream(invocation, cancellation.clone());
         futures_util::pin_mut!(stream);
@@ -394,7 +392,11 @@ mod tests {
         let (provider, _) = FakeProvider::new(Behavior::TextWithTail(Arc::clone(&finalized)));
         let scheduler = LocalTaskScheduler::new(provider, 1);
         let output = scheduler
-            .run(input("tail"), scheduler.admit().unwrap(), CancellationToken::new())
+            .run(
+                input("tail"),
+                scheduler.admit().unwrap(),
+                CancellationToken::new(),
+            )
             .await
             .unwrap();
         assert_eq!(output, "finished");
@@ -447,8 +449,15 @@ mod tests {
     async fn queued_task_does_not_contact_the_provider_until_a_worker_is_free() {
         let (provider, captured) = FakeProvider::new(Behavior::Text("finished".into()));
         let scheduler = LocalTaskScheduler::new(provider, 1);
-        let running = Arc::clone(&scheduler.inflight).acquire_owned().await.unwrap();
-        let queued = scheduler.run(input("wait"), scheduler.admit().unwrap(), CancellationToken::new());
+        let running = Arc::clone(&scheduler.inflight)
+            .acquire_owned()
+            .await
+            .unwrap();
+        let queued = scheduler.run(
+            input("wait"),
+            scheduler.admit().unwrap(),
+            CancellationToken::new(),
+        );
         tokio::pin!(queued);
         assert!(futures_util::poll!(queued.as_mut()).is_pending());
         assert!(captured.lock().unwrap().is_none());

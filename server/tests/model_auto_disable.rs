@@ -21,7 +21,10 @@ use cursor_server::{
 };
 use tower::ServiceExt;
 
-fn model_input(auto_disable: Option<bool>, backup_api_keys: Option<Vec<String>>) -> ModelConfigInput {
+fn model_input(
+    auto_disable: Option<bool>,
+    backup_api_keys: Option<Vec<String>>,
+) -> ModelConfigInput {
     ModelConfigInput {
         sort_order: 0,
         display_name: "Example".into(),
@@ -91,11 +94,9 @@ async fn setup(
 async fn run_test(router: axum::Router, model_hash: &str) -> StatusCode {
     router
         .oneshot(
-            Request::post(format!(
-                "/__byok-api__/api/models/{model_hash}/test/test-1"
-            ))
-            .body(Body::empty())
-            .unwrap(),
+            Request::post(format!("/__byok-api__/api/models/{model_hash}/test/test-1"))
+                .body(Body::empty())
+                .unwrap(),
         )
         .await
         .unwrap()
@@ -123,10 +124,7 @@ fn model_not_found_rejection() -> Error {
 #[tokio::test]
 async fn new_models_are_enabled_with_auto_disable_off_by_default() {
     let (_directory, store) = fixtures::temp_store().await;
-    let model = store
-        .create_model(&model_input(None, None))
-        .await
-        .unwrap();
+    let model = store.create_model(&model_input(None, None)).await.unwrap();
 
     assert!(model.enabled);
     assert!(!model.auto_disable);
@@ -234,7 +232,10 @@ async fn rate_limits_timeouts_and_generic_errors_do_not_disable() {
 
     for error in errors {
         provider.push_error(error);
-        assert_eq!(run_test(router.clone(), &hash).await, StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            run_test(router.clone(), &hash).await,
+            StatusCode::BAD_GATEWAY
+        );
         assert!(store.model(&hash).await.unwrap().unwrap().enabled);
     }
 }
@@ -249,7 +250,10 @@ async fn ambiguous_not_found_is_ignored_but_an_explicit_model_code_disables() {
         error_code: None,
         message: "Anthropic 404 Not Found: route not found".into(),
     }));
-    assert_eq!(run_test(router.clone(), &hash).await, StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        run_test(router.clone(), &hash).await,
+        StatusCode::BAD_GATEWAY
+    );
     assert!(store.model(&hash).await.unwrap().unwrap().enabled);
 
     provider.push_error(model_not_found_rejection());
@@ -270,34 +274,43 @@ async fn a_stale_test_snapshot_cannot_override_a_user_edit() {
     tokio::time::sleep(std::time::Duration::from_millis(2)).await;
     let mut edit = model_input(Some(true), None);
     edit.display_name = "Renamed".into();
-    let edited = store.update_model(&created.model_hash, &edit).await.unwrap();
+    let edited = store
+        .update_model(&created.model_hash, &edit)
+        .await
+        .unwrap();
 
     // The stale snapshot (old hash + old timestamp) must not disable the
     // edited model, which now lives under the new hash.
-    assert!(
-        !store
-            .disable_model_if_unchanged(
-                &created.model_hash,
-                created.updated_at_ms,
-                "invalid_api_key"
-            )
-            .await
-            .unwrap()
-    );
-    assert!(store.model(&edited.model_hash).await.unwrap().unwrap().enabled);
-
-    let current = store.model(&edited.model_hash).await.unwrap().unwrap();
+    assert!(!store
+        .disable_model_if_unchanged(
+            &created.model_hash,
+            created.updated_at_ms,
+            "invalid_api_key"
+        )
+        .await
+        .unwrap());
     assert!(
         store
-            .disable_model_if_unchanged(
-                &edited.model_hash,
-                current.updated_at_ms,
-                "invalid_api_key"
-            )
+            .model(&edited.model_hash)
             .await
             .unwrap()
+            .unwrap()
+            .enabled
     );
-    assert!(!store.model(&edited.model_hash).await.unwrap().unwrap().enabled);
+
+    let current = store.model(&edited.model_hash).await.unwrap().unwrap();
+    assert!(store
+        .disable_model_if_unchanged(&edited.model_hash, current.updated_at_ms, "invalid_api_key")
+        .await
+        .unwrap());
+    assert!(
+        !store
+            .model(&edited.model_hash)
+            .await
+            .unwrap()
+            .unwrap()
+            .enabled
+    );
 }
 
 #[tokio::test]
@@ -307,16 +320,14 @@ async fn re_enabling_clears_the_disabled_state() {
         .create_model(&model_input(Some(true), None))
         .await
         .unwrap();
-    assert!(
-        store
-            .disable_model_if_unchanged(
-                &created.model_hash,
-                created.updated_at_ms,
-                "model_not_found"
-            )
-            .await
-            .unwrap()
-    );
+    assert!(store
+        .disable_model_if_unchanged(
+            &created.model_hash,
+            created.updated_at_ms,
+            "model_not_found"
+        )
+        .await
+        .unwrap());
 
     let enabled = store
         .set_model_enabled(&created.model_hash, true)

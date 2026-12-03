@@ -209,7 +209,14 @@ async fn disabled_models_are_not_listed_or_callable() {
         .await
         .unwrap();
 
-    let (status, body) = send(router.clone(), "GET", "/byok/v1/models", Some("secret"), json!({})).await;
+    let (status, body) = send(
+        router.clone(),
+        "GET",
+        "/byok/v1/models",
+        Some("secret"),
+        json!({}),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         serde_json::from_str::<Value>(&body).unwrap()["data"],

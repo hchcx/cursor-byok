@@ -103,10 +103,6 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Install Rust target
-        if: matrix.target != ''
-        run: rustup target add ${{ matrix.target }}
-
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
@@ -178,17 +174,6 @@ jobs:
           pattern: legacy-update-*
           path: legacy-update
           merge-multiple: true
-
-      - name: Generate legacy update manifest
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          node .github/scripts/generate-legacy-update.mjs \
-            --version "${VERSION}" \
-            --repository "${GITHUB_REPOSITORY}" \
-            --assets-dir legacy-update \
-            --output legacy-update/update.json \
-            --notes "Cursor BYOK v${VERSION}"
 
       - name: Generate signed Windows portable update manifest
         env:

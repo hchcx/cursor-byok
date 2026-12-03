@@ -86,7 +86,9 @@ impl App {
         let diagnostics = crate::local_app::diagnostics::ProxyDiagnostics::default();
         let console = match &config.console {
             Some(ConsoleSource::Directory(directory)) => control::web_router(control, directory),
-            Some(ConsoleSource::Proxy(target)) => control::proxy_web_router(control, target.clone()),
+            Some(ConsoleSource::Proxy(target)) => {
+                control::proxy_web_router(control, target.clone())
+            }
             None => control::api_router(control),
         }
         .layer(axum::Extension(diagnostics.clone()));

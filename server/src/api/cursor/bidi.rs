@@ -303,7 +303,9 @@ mod tests {
 
     #[test]
     fn rejects_appends_without_a_payload() {
-        let error = decode(&request("", Vec::new())).err().expect("empty append is rejected");
+        let error = decode(&request("", Vec::new()))
+            .err()
+            .expect("empty append is rejected");
         assert!(error
             .to_string()
             .contains("BidiAppend contains no AgentClientMessage"));

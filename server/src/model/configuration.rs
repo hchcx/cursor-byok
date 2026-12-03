@@ -317,10 +317,8 @@ pub fn normalize_model_input(input: &ModelConfigInput) -> Result<ModelConfigInpu
         .map(String::from);
     let base_url = normalize_request_url(&input.base_url)?;
     let api_key = required(&input.api_key, "model API key")?;
-    let backup_api_keys =
-        normalize_backup_api_keys(input.backup_api_keys.as_deref(), &api_key)?;
-    let max_concurrency_per_key =
-        normalize_max_concurrency_per_key(input.max_concurrency_per_key)?;
+    let backup_api_keys = normalize_backup_api_keys(input.backup_api_keys.as_deref(), &api_key)?;
+    let max_concurrency_per_key = normalize_max_concurrency_per_key(input.max_concurrency_per_key)?;
     let tooltip_data = required(&input.tooltip_data, "model tooltip")?;
     let model_id = required(&input.model_id, "model id")?;
     let reasoning_effort = normalize_effort(input.reasoning_effort.as_deref(), true)?;
@@ -498,8 +496,13 @@ fn has_trailing_version(path: &str) -> bool {
 pub fn is_sensitive_header(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "authorization" | "proxy-authorization" | "x-api-key" | "api-key" | "x-goog-api-key"
-            | "cookie" | "set-cookie"
+        "authorization"
+            | "proxy-authorization"
+            | "x-api-key"
+            | "api-key"
+            | "x-goog-api-key"
+            | "cookie"
+            | "set-cookie"
     )
 }
 

@@ -197,7 +197,9 @@ impl NativeForwarder {
                         recorder.usage(usage).await?;
                     }
                     if let Some(message) = summary.failure {
-                        recorder.failed(&Error::Provider(lease.redact(message))).await?;
+                        recorder
+                            .failed(&Error::Provider(lease.redact(message)))
+                            .await?;
                     } else {
                         recorder
                             .completed(summary.finish.unwrap_or(FinishReason::Stop))

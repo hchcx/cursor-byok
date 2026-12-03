@@ -126,8 +126,11 @@ impl ProxyDiagnostics {
             method: pending.method,
             format: pending.format,
             status,
-            response_headers_ms: pending.started.elapsed().as_millis().min(u128::from(u64::MAX))
-                as u64,
+            response_headers_ms: pending
+                .started
+                .elapsed()
+                .as_millis()
+                .min(u128::from(u64::MAX)) as u64,
         });
     }
 }
@@ -169,9 +172,15 @@ mod tests {
         axum::http::Request::builder()
             .method(Method::POST)
             .uri(path)
-            .header(UPSTREAM_URL_HEADER, "https://api2.cursor.sh/?key=private-query")
+            .header(
+                UPSTREAM_URL_HEADER,
+                "https://api2.cursor.sh/?key=private-query",
+            )
             .header(header::AUTHORIZATION, "Bearer private-header")
-            .header(header::CONTENT_TYPE, "application/connect+proto; private-param=1")
+            .header(
+                header::CONTENT_TYPE,
+                "application/connect+proto; private-param=1",
+            )
             .body(Body::from("private-body"))
             .unwrap()
     }
@@ -182,9 +191,7 @@ mod tests {
         let request = request("/agent.v1.AgentService/RunSSE?key=private-query");
         assert!(diagnostics.begin(&request).is_none());
         diagnostics.set_enabled(true);
-        assert!(diagnostics
-            .begin(&Request::new(Body::empty()))
-            .is_none());
+        assert!(diagnostics.begin(&Request::new(Body::empty())).is_none());
         diagnostics.complete(diagnostics.begin(&request).unwrap(), 200);
         let encoded = serde_json::to_string(&diagnostics.snapshot()).unwrap();
         assert!(encoded.contains("RunSSE"));
