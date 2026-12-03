@@ -101,12 +101,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Linux system dependencies
-        if: matrix.platform == 'linux-x86_64'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
-
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Install Rust target
@@ -132,7 +126,6 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.BYOK }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ contains(matrix.platform, 'macos') && '-' || '' }}
         with:
           projectPath: apps/desktop
           tagName: v__VERSION__
@@ -143,15 +136,6 @@ jobs:
           prerelease: false
           uploadUpdaterJson: true
           args: ${{ matrix.args }}
-
-      - name: Package legacy Linux updater asset
-        if: matrix.platform == 'linux-x86_64'
-        shell: bash
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          mkdir -p legacy-update
-          tar -czf "legacy-update/cursor-byok-${VERSION}-linux-amd64.tar.gz" -C target/release cursor-byok-desktop
 
       - name: Package and sign legacy Windows updater asset
         if: matrix.platform == 'windows-x86_64'
@@ -174,21 +158,6 @@ jobs:
           if (!(Test-Path "$asset.sig")) {
             throw "Windows updater archive signature was not generated"
           }
-
-      - name: Package legacy macOS updater asset
-        if: contains(matrix.platform, 'macos')
-        shell: bash
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          mkdir -p legacy-update
-          archive=$(find "target/${{ matrix.target }}/release/bundle/macos" -maxdepth 1 -name '*.app.tar.gz' -print -quit)
-          test -n "${archive}"
-          legacy_platform=macos-arm64
-          if [[ "${{ matrix.platform }}" = "macos-x86_64" ]]; then
-            legacy_platform=macos-amd64
-          fi
-          cp "${archive}" "legacy-update/cursor-byok-${VERSION}-${legacy_platform}.tar.gz"
 
       - uses: actions/upload-artifact@v4
         with:
