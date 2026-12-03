@@ -270,8 +270,10 @@ async fn a_stale_test_snapshot_cannot_override_a_user_edit() {
     tokio::time::sleep(std::time::Duration::from_millis(2)).await;
     let mut edit = model_input(Some(true), None);
     edit.display_name = "Renamed".into();
-    store.update_model(&created.model_hash, &edit).await.unwrap();
+    let edited = store.update_model(&created.model_hash, &edit).await.unwrap();
 
+    // The stale snapshot (old hash + old timestamp) must not disable the
+    // edited model, which now lives under the new hash.
     assert!(
         !store
             .disable_model_if_unchanged(
@@ -282,20 +284,20 @@ async fn a_stale_test_snapshot_cannot_override_a_user_edit() {
             .await
             .unwrap()
     );
-    assert!(store.model(&created.model_hash).await.unwrap().unwrap().enabled);
+    assert!(store.model(&edited.model_hash).await.unwrap().unwrap().enabled);
 
-    let current = store.model(&created.model_hash).await.unwrap().unwrap();
+    let current = store.model(&edited.model_hash).await.unwrap().unwrap();
     assert!(
         store
             .disable_model_if_unchanged(
-                &created.model_hash,
+                &edited.model_hash,
                 current.updated_at_ms,
                 "invalid_api_key"
             )
             .await
             .unwrap()
     );
-    assert!(!store.model(&created.model_hash).await.unwrap().unwrap().enabled);
+    assert!(!store.model(&edited.model_hash).await.unwrap().unwrap().enabled);
 }
 
 #[tokio::test]

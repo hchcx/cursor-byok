@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 
 use chrono::{Offset, Utc};
 use chrono_tz::Tz;
+use sha2::{Digest, Sha256};
 
 use crate::{
     cursor::{
@@ -16,6 +17,14 @@ use crate::{
 };
 
 use super::{context, images};
+
+/// Cursor 3.32.24 omits `message_id` on simulated follow-up UserMessages
+/// (Multitask subagent returns, queued messages). Derive a stable synthetic
+/// id from the content so the run pipeline has a unique identity.
+pub(crate) fn synthetic_message_id(kind: &str, text: &str, mode: i32) -> String {
+    let digest = Sha256::digest(format!("{kind}\0{mode}\0{text}").as_bytes());
+    format!("synthetic-{kind}-{}", hex::encode(&digest[..12]))
+}
 
 pub(crate) enum RuntimeAction {
     Inject(pb::InjectContextAction),
@@ -34,11 +43,17 @@ pub(crate) async fn compile_user_message_action(
         .user_message
         .as_ref()
         .ok_or_else(|| Error::Protocol("Cursor user message action has no UserMessage".into()))?;
-    if user.message_id.is_empty() {
-        return Err(Error::Protocol(
-            "Cursor user message action has no message_id".into(),
-        ));
-    }
+    // Cursor 3.32.24 omits message_id on simulated follow-up messages; synthesize one.
+    let synthetic;
+    let user: &pb::UserMessage = if user.message_id.is_empty() {
+        synthetic = pb::UserMessage {
+            message_id: synthetic_message_id("user", &user.text, user.mode),
+            ..user.clone()
+        };
+        &synthetic
+    } else {
+        user
+    };
     let mode = if user.mode == pb::AgentMode::Unspecified as i32 {
         current_mode
     } else {

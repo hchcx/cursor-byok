@@ -74,7 +74,7 @@ fn model_input(model_id: &str) -> ModelConfigInput {
         backup_api_keys: None,
         max_concurrency_per_key: None,
         auto_disable: None,
-        tooltip_data: String::new(),
+        tooltip_data: "test tooltip".into(),
         model_id: model_id.into(),
         reasoning_effort: None,
         openai_endpoint: OPENAI_CHAT_ENDPOINT.into(),

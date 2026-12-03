@@ -516,11 +516,17 @@ fn action(request: &pb::AgentRunRequest) -> Result<ActionProjection> {
             } else {
                 user.mode
             };
-            if user.message_id.is_empty() {
-                return Err(Error::Protocol(
-                    "Cursor user message action has no message_id".into(),
-                ));
-            }
+            // Cursor 3.32.24 sends simulated follow-up user messages (e.g.
+            // Multitask subagent returns) without a message_id. Synthesize a
+            // stable id from the text so the Run still starts and the result
+            // reaches the main conversation window.
+            let message_id = if user.message_id.is_empty() {
+                break_messages::synthetic_message_id("user", &user.text, user.mode)
+            } else {
+                user.message_id.clone()
+            };
+            let mut user = user.clone();
+            user.message_id = message_id;
             if user.text.trim() == "/summarize" {
                 return Ok(ActionProjection {
                     mode,
