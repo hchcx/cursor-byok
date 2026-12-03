@@ -2,6 +2,8 @@ import { useEffect } from "react";
 import { CallDiagnostics } from "./CallDiagnostics";
 import { CallTable } from "./CallTable";
 import { PageContent } from "../../shell/layout/PageContent";
+import { PageActions } from "../../shell/PageActions";
+import { StatisticsCleanupMenu } from "../../shared/ui/StatisticsCleanupMenu";
 import { appStore, useAppStore } from "../../shared/store/appStore";
 import styles from "./CallsPage.module.scss";
 
@@ -38,5 +40,10 @@ export function CallsPage() {
       </div>
     </div>
   );
-  return <PageContent fixed title={t("调用")} contentClassName={styles.pageContent} sections={[{ key: "calls", estimatedHeight: 720, content }]} />;
+  return <>
+    <PageActions>
+      <StatisticsCleanupMenu onCleared={() => void appStore.refreshCalls()} />
+    </PageActions>
+    <PageContent fixed title={t("调用")} contentClassName={styles.pageContent} sections={[{ key: "calls", estimatedHeight: 720, content }]} />
+  </>;
 }

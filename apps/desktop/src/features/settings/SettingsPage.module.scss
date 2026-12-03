@@ -50,6 +50,12 @@
   &:hover { color: var(--vscode-textLink-activeForeground); }
 }
 
+.storageActions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
 .importRow {
   display: flex;
   align-items: center;

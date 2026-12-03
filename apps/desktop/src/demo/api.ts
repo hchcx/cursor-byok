@@ -101,7 +101,7 @@ let proxySettings: ProxySettings = {
   has_password: false,
 };
 let tabSettings: TabSettings = { mode: "public", address: "" };
-let storage: StatisticsStorage = { call_count: calls.length, trace_count: calls.length };
+let storage: StatisticsStorage = { call_count: calls.length, trace_count: calls.length, database_bytes: 512 * 1024 * 1024, trashed_count: 0, compacting: false };
 
 export function installDemoApi() {
   const nativeFetch = window.fetch.bind(window);
@@ -166,9 +166,22 @@ export function installDemoApi() {
       return json(externalApiSettings);
     }
     if (path === "/settings/storage/statistics" && method === "GET") return json(storage);
+    if (path === "/settings/storage/trash/restore") {
+      storage = { ...storage, call_count: storage.trashed_count, trace_count: 0, trashed_count: 0, compacting: false };
+      return json(storage);
+    }
+    if (path === "/settings/storage/trash") {
+      storage = { ...storage, trashed_count: 0 };
+      return json(storage);
+    }
     if (path === "/settings/storage/statistics") {
-      const scope = (body as { scope?: string } | null)?.scope ?? "details";
-      storage = scope === "all" ? { call_count: 0, trace_count: 0 } : storage;
+      const input = (body ?? {}) as { scope?: string; retention_days?: number; trash?: boolean };
+      // 只有提供了保留期才是按时间清理;演示数据不区分新旧,直接归零。
+      if (input.trash) {
+        storage = { ...storage, call_count: 0, trace_count: 0, trashed_count: storage.trashed_count + 1, compacting: false };
+      } else if (input.retention_days || input.scope === "all") {
+        storage = { ...storage, call_count: 0, trace_count: 0, compacting: false };
+      }
       return json(storage);
     }
     if (path === "/settings/proxy" && method === "GET") return json(proxySettings);

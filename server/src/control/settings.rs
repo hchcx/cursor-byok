@@ -58,18 +58,50 @@ pub async fn clear_storage(
     State(service): State<ControlService>,
     input: Option<Json<ClearStorageInput>>,
 ) -> Result<Json<StatisticsStorage>> {
-    let scope = input.map(|Json(input)| input.scope).unwrap_or_default();
-    let storage = match scope {
-        StatisticsStorageScope::Details => service.clear_statistics_storage().await?,
-        StatisticsStorageScope::All => service.clear_all_statistics_storage().await?,
+    let input = input.map(|Json(input)| input).unwrap_or_default();
+    let storage = match input.retention_days {
+        Some(days) => {
+            if !(1..=3650).contains(&days) {
+                return Err(crate::Error::Protocol(
+                    "retention_days must be between 1 and 3650".into(),
+                ));
+            }
+            if input.trash.unwrap_or(false) {
+                service.trash_statistics_storage_before(days).await?
+            } else {
+                service.clear_statistics_storage_before(days).await?
+            }
+        }
+        None => match input.scope {
+            StatisticsStorageScope::Details => service.clear_statistics_storage().await?,
+            StatisticsStorageScope::All => service.clear_all_statistics_storage().await?,
+        },
     };
     Ok(Json(storage))
 }
 
-#[derive(Deserialize)]
+pub async fn restore_storage_trash(
+    State(service): State<ControlService>,
+) -> Result<Json<StatisticsStorage>> {
+    Ok(Json(service.restore_trashed_statistics().await?))
+}
+
+pub async fn purge_storage_trash(
+    State(service): State<ControlService>,
+) -> Result<Json<StatisticsStorage>> {
+    Ok(Json(service.purge_trashed_statistics().await?))
+}
+
+#[derive(Default, Deserialize)]
 pub struct ClearStorageInput {
     #[serde(default)]
     pub scope: StatisticsStorageScope,
+    /// 只清理该天数之前的统计数据;提供时忽略 `scope`。
+    #[serde(default)]
+    pub retention_days: Option<i64>,
+    /// 提供时先把数据移入回收站,而不是直接删除。
+    #[serde(default)]
+    pub trash: Option<bool>,
 }
 
 pub async fn get_proxy(State(service): State<ControlService>) -> Result<Json<ProxySettings>> {

@@ -47,7 +47,7 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 266,
+          "line": 300,
           "column": 39
         }
       ]
@@ -78,8 +78,20 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 372,
+          "line": 410,
           "column": 16
+        }
+      ]
+    },
+    "033b5ebf3d6c6a47": {
+      "source": "正在后台压缩数据库…",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/settings/SettingsPage.tsx",
+          "line": 320,
+          "column": 45
         }
       ]
     },
@@ -131,7 +143,7 @@
         },
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 183,
+          "line": 219,
           "column": 82
         },
         {
@@ -252,6 +264,18 @@
         }
       ]
     },
+    "08bc557049801c41": {
+      "source": "清理 3 个月前的数据",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "shared/ui/StatisticsCleanupMenu.tsx",
+          "line": 17,
+          "column": 24
+        }
+      ]
+    },
     "092b520558eff5f2": {
       "source": "未测试",
       "kind": "text",
@@ -323,12 +347,12 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 266,
+          "line": 300,
           "column": 93
         },
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 328,
+          "line": 366,
           "column": 72
         }
       ]
@@ -384,7 +408,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 100,
+          "line": 111,
           "column": 38
         }
       ]
@@ -413,7 +437,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 279,
+          "line": 315,
           "column": 26
         }
       ]
@@ -684,6 +708,20 @@
         }
       ]
     },
+    "18d3b49271a31049": {
+      "source": "将把 {days} 天之前的调用记录与追踪记录移入回收站，之后可以在设置中恢复。",
+      "kind": "template",
+      "placeholders": [
+        "days"
+      ],
+      "refs": [
+        {
+          "file": "shared/ui/StatisticsCleanupMenu.tsx",
+          "line": 85,
+          "column": 11
+        }
+      ]
+    },
     "19658d9fa9aa8de4": {
       "source": "安装中…",
       "kind": "text",
@@ -793,8 +831,8 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 283,
-          "column": 131
+          "line": 319,
+          "column": 187
         }
       ]
     },
@@ -819,17 +857,17 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 70,
+          "line": 81,
           "column": 42
         },
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 188,
+          "line": 224,
           "column": 22
         },
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 215,
+          "line": 251,
           "column": 58
         }
       ]
@@ -853,7 +891,7 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 452,
+          "line": 490,
           "column": 14
         }
       ]
@@ -942,7 +980,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 256,
+          "line": 292,
           "column": 43
         }
       ]
@@ -954,7 +992,7 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 426,
+          "line": 464,
           "column": 50
         }
       ]
@@ -966,7 +1004,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 125,
+          "line": 161,
           "column": 15
         }
       ]
@@ -990,8 +1028,23 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 306,
+          "line": 382,
           "column": 24
+        }
+      ]
+    },
+    "23c99781f1fd42a0": {
+      "source": "已清理 {days} 天前的统计数据，剩余调用 {calls} 条",
+      "kind": "template",
+      "placeholders": [
+        "days",
+        "calls"
+      ],
+      "refs": [
+        {
+          "file": "shared/ui/StatisticsCleanupMenu.tsx",
+          "line": 52,
+          "column": 13
         }
       ]
     },
@@ -1190,12 +1243,17 @@
         },
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 179,
+          "line": 215,
           "column": 81
         },
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 298,
+          "line": 361,
+          "column": 22
+        },
+        {
+          "file": "features/settings/SettingsPage.tsx",
+          "line": 374,
           "column": 22
         },
         {
@@ -1206,12 +1264,17 @@
         {
           "file": "shared/ui/ConfirmDialog.tsx",
           "line": 4,
-          "column": 86
+          "column": 108
         },
         {
           "file": "shared/ui/Modal.tsx",
-          "line": 42,
-          "column": 200
+          "line": 44,
+          "column": 222
+        },
+        {
+          "file": "shared/ui/StatisticsCleanupMenu.tsx",
+          "line": 79,
+          "column": 20
         },
         {
           "file": "shell/AppLayout.tsx",
@@ -1330,7 +1393,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 149,
+          "line": 185,
           "column": 15
         }
       ]
@@ -1393,7 +1456,7 @@
         },
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 403,
+          "line": 441,
           "column": 68
         }
       ]
@@ -1405,7 +1468,7 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 474,
+          "line": 512,
           "column": 28
         }
       ]
@@ -1417,7 +1480,7 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 488,
+          "line": 526,
           "column": 81
         }
       ]
@@ -1429,12 +1492,12 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 355,
+          "line": 393,
           "column": 32
         },
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 355,
+          "line": 393,
           "column": 56
         }
       ]
@@ -1480,7 +1543,7 @@
         },
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 241,
+          "line": 277,
           "column": 27
         }
       ]
@@ -1493,7 +1556,7 @@
         {
           "file": "shared/ui/ConfirmDialog.tsx",
           "line": 4,
-          "column": 110
+          "column": 132
         },
         {
           "file": "shell/AppLayout.tsx",
@@ -1553,7 +1616,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 308,
+          "line": 384,
           "column": 42
         }
       ]
@@ -1579,6 +1642,18 @@
           "file": "features/calls/CallDetails.tsx",
           "line": 54,
           "column": 32
+        }
+      ]
+    },
+    "39b2575d0520cc18": {
+      "source": "清理旧数据",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "shared/ui/StatisticsCleanupMenu.tsx",
+          "line": 66,
+          "column": 14
         }
       ]
     },
@@ -1618,7 +1693,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 290,
+          "line": 327,
           "column": 14
         }
       ]
@@ -1630,7 +1705,7 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 307,
+          "line": 341,
           "column": 106
         },
         {
@@ -1647,7 +1722,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 241,
+          "line": 277,
           "column": 39
         }
       ]
@@ -1714,12 +1789,12 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 248,
+          "line": 284,
           "column": 22
         },
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 254,
+          "line": 290,
           "column": 26
         }
       ]
@@ -1777,7 +1852,7 @@
         },
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 423,
+          "line": 461,
           "column": 82
         }
       ]
@@ -1801,7 +1876,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 156,
+          "line": 192,
           "column": 66
         }
       ]
@@ -1813,7 +1888,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 274,
+          "line": 310,
           "column": 52
         }
       ]
@@ -2135,12 +2210,12 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 471,
+          "line": 509,
           "column": 30
         },
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 490,
+          "line": 528,
           "column": 42
         }
       ]
@@ -2186,6 +2261,18 @@
           "file": "features/settings/TabSettingsCard.tsx",
           "line": 60,
           "column": 41
+        }
+      ]
+    },
+    "51bfae9f8207d1c8": {
+      "source": "回收站中的统计数据会被永久删除，数据库在后台压缩，此操作无法撤销。",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/settings/SettingsPage.tsx",
+          "line": 367,
+          "column": 19
         }
       ]
     },
@@ -2263,7 +2350,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 177,
+          "line": 213,
           "column": 26
         }
       ]
@@ -2386,7 +2473,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 234,
+          "line": 270,
           "column": 78
         }
       ]
@@ -2444,7 +2531,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 238,
+          "line": 274,
           "column": 21
         }
       ]
@@ -2500,7 +2587,7 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 454,
+          "line": 492,
           "column": 21
         }
       ]
@@ -2626,8 +2713,8 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 272,
-          "column": 102
+          "line": 306,
+          "column": 128
         }
       ]
     },
@@ -2772,7 +2859,7 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 300,
+          "line": 333,
           "column": 12
         }
       ]
@@ -2784,7 +2871,7 @@
       "refs": [
         {
           "file": "shared/api.ts",
-          "line": 574,
+          "line": 586,
           "column": 43
         }
       ]
@@ -2827,8 +2914,8 @@
       "refs": [
         {
           "file": "features/calls/CallsPage.tsx",
-          "line": 41,
-          "column": 36
+          "line": 47,
+          "column": 31
         }
       ]
     },
@@ -2911,7 +2998,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 100,
+          "line": 111,
           "column": 55
         }
       ]
@@ -3099,7 +3186,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 167,
+          "line": 203,
           "column": 16
         }
       ]
@@ -3123,7 +3210,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 266,
+          "line": 302,
           "column": 26
         }
       ]
@@ -3147,7 +3234,7 @@
       "refs": [
         {
           "file": "shared/api.ts",
-          "line": 569,
+          "line": 581,
           "column": 43
         }
       ]
@@ -3164,6 +3251,23 @@
         }
       ]
     },
+    "7aa6d0ef5feb745c": {
+      "source": "彻底删除",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/settings/SettingsPage.tsx",
+          "line": 351,
+          "column": 18
+        },
+        {
+          "file": "features/settings/SettingsPage.tsx",
+          "line": 362,
+          "column": 23
+        }
+      ]
+    },
     "7ba2d6728fe2531b": {
       "source": "确认清理",
       "kind": "text",
@@ -3171,8 +3275,13 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 299,
+          "line": 375,
           "column": 23
+        },
+        {
+          "file": "shared/ui/StatisticsCleanupMenu.tsx",
+          "line": 80,
+          "column": 21
         }
       ]
     },
@@ -3250,7 +3359,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 143,
+          "line": 179,
           "column": 83
         }
       ]
@@ -3313,7 +3422,7 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 395,
+          "line": 433,
           "column": 13
         }
       ]
@@ -3337,7 +3446,7 @@
       "refs": [
         {
           "file": "shared/api.ts",
-          "line": 479,
+          "line": 491,
           "column": 21
         }
       ]
@@ -3351,6 +3460,18 @@
           "file": "features/plugins/PluginManagementPage.tsx",
           "line": 105,
           "column": 25
+        }
+      ]
+    },
+    "82e36c6973d8feaa": {
+      "source": "彻底删除回收站内容？",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/settings/SettingsPage.tsx",
+          "line": 359,
+          "column": 16
         }
       ]
     },
@@ -3473,7 +3594,12 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 274,
+          "line": 308,
+          "column": 33
+        },
+        {
+          "file": "features/plugins/PluginResourcePanels.tsx",
+          "line": 344,
           "column": 33
         }
       ]
@@ -3548,7 +3674,7 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 373,
+          "line": 411,
           "column": 110
         },
         {
@@ -3594,7 +3720,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 237,
+          "line": 273,
           "column": 22
         }
       ]
@@ -3721,7 +3847,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 159,
+          "line": 195,
           "column": 7
         }
       ]
@@ -3793,6 +3919,22 @@
         }
       ]
     },
+    "949ada9f1ce0f823": {
+      "source": "调用记录 {calls} 条 · 追踪记录 {traces} 条 · 数据库 {size}",
+      "kind": "template",
+      "placeholders": [
+        "calls",
+        "traces",
+        "size"
+      ],
+      "refs": [
+        {
+          "file": "features/settings/SettingsPage.tsx",
+          "line": 319,
+          "column": 31
+        }
+      ]
+    },
     "954ec984cd4f49d1": {
       "source": "正在同步…",
       "kind": "text",
@@ -3800,7 +3942,12 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 274,
+          "line": 308,
+          "column": 20
+        },
+        {
+          "file": "features/plugins/PluginResourcePanels.tsx",
+          "line": 344,
           "column": 20
         }
       ]
@@ -3858,7 +4005,7 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 473,
+          "line": 511,
           "column": 25
         }
       ]
@@ -3874,6 +4021,18 @@
           "file": "shared/ui/ModelSelect.tsx",
           "line": 120,
           "column": 44
+        }
+      ]
+    },
+    "98c025fcf9ed38e9": {
+      "source": "清理 1 年前的数据",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "shared/ui/StatisticsCleanupMenu.tsx",
+          "line": 19,
+          "column": 25
         }
       ]
     },
@@ -3908,7 +4067,7 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 419,
+          "line": 457,
           "column": 111
         }
       ]
@@ -4084,6 +4243,18 @@
         }
       ]
     },
+    "9f0cc05395a17d4a": {
+      "source": "回收站已彻底清空",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/settings/SettingsPage.tsx",
+          "line": 136,
+          "column": 15
+        }
+      ]
+    },
     "9f6fee1aba17a565": {
       "source": "语言",
       "kind": "text",
@@ -4091,7 +4262,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 245,
+          "line": 281,
           "column": 26
         }
       ]
@@ -4127,7 +4298,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 63,
+          "line": 74,
           "column": 34
         }
       ]
@@ -4155,6 +4326,18 @@
           "file": "features/models/CursorSettingsPage.tsx",
           "line": 214,
           "column": 22
+        }
+      ]
+    },
+    "a10a3788b9f94fac": {
+      "source": "已恢复回收站中的统计数据",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/settings/SettingsPage.tsx",
+          "line": 123,
+          "column": 15
         }
       ]
     },
@@ -4253,7 +4436,7 @@
         },
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 180,
+          "line": 216,
           "column": 133
         },
         {
@@ -4263,8 +4446,8 @@
         },
         {
           "file": "shared/ui/Modal.tsx",
-          "line": 42,
-          "column": 223
+          "line": 44,
+          "column": 245
         }
       ]
     },
@@ -4510,7 +4693,7 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 308,
+          "line": 342,
           "column": 107
         },
         {
@@ -4618,7 +4801,7 @@
         },
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 402,
+          "line": 440,
           "column": 84
         },
         {
@@ -4654,7 +4837,7 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 435,
+          "line": 473,
           "column": 84
         }
       ]
@@ -4702,6 +4885,20 @@
           "file": "features/settings/ExternalApiSettingsCard.tsx",
           "line": 57,
           "column": 18
+        }
+      ]
+    },
+    "b23ef6b1d0f8311f": {
+      "source": "将删除 {days} 天之前的调用记录与追踪记录，数据库在后台压缩。此操作不可撤销。",
+      "kind": "template",
+      "placeholders": [
+        "days"
+      ],
+      "refs": [
+        {
+          "file": "shared/ui/StatisticsCleanupMenu.tsx",
+          "line": 86,
+          "column": 11
         }
       ]
     },
@@ -4823,7 +5020,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 156,
+          "line": 192,
           "column": 45
         }
       ]
@@ -4849,7 +5046,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 282,
+          "line": 318,
           "column": 22
         }
       ]
@@ -4941,6 +5138,18 @@
         }
       ]
     },
+    "ba35dc23b245e61e": {
+      "source": "回收站",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/settings/SettingsPage.tsx",
+          "line": 333,
+          "column": 24
+        }
+      ]
+    },
     "ba5865fbc734e672": {
       "source": "例如：主力模型",
       "kind": "text",
@@ -4960,7 +5169,7 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 485,
+          "line": 523,
           "column": 81
         }
       ]
@@ -4997,21 +5206,6 @@
         }
       ]
     },
-    "bb4e1ee4a6ae46df": {
-      "source": "调用记录 {calls} 条 · 追踪记录 {traces} 条",
-      "kind": "template",
-      "placeholders": [
-        "calls",
-        "traces"
-      ],
-      "refs": [
-        {
-          "file": "features/settings/SettingsPage.tsx",
-          "line": 283,
-          "column": 31
-        }
-      ]
-    },
     "bb7efdcb6af6e805": {
       "source": "默认暗色",
       "kind": "text",
@@ -5019,7 +5213,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 274,
+          "line": 310,
           "column": 40
         }
       ]
@@ -5091,6 +5285,18 @@
         }
       ]
     },
+    "c0347e53698a8d25": {
+      "source": "清理统计数据",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "shared/ui/StatisticsCleanupMenu.tsx",
+          "line": 76,
+          "column": 14
+        }
+      ]
+    },
     "c0b3fbff51ccc40b": {
       "source": "完成",
       "kind": "text",
@@ -5153,7 +5359,7 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 368,
+          "line": 406,
           "column": 66
         }
       ]
@@ -5230,7 +5436,7 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 371,
+          "line": 409,
           "column": 102
         },
         {
@@ -5276,8 +5482,20 @@
         },
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 312,
+          "line": 349,
           "column": 37
+        }
+      ]
+    },
+    "cb88dd418ab84777": {
+      "source": "清理 6 个月前的数据",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "shared/ui/StatisticsCleanupMenu.tsx",
+          "line": 18,
+          "column": 25
         }
       ]
     },
@@ -5341,12 +5559,12 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 165,
+          "line": 201,
           "column": 22
         },
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 171,
+          "line": 207,
           "column": 20
         }
       ]
@@ -5358,7 +5576,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 202,
+          "line": 238,
           "column": 21
         }
       ]
@@ -5394,7 +5612,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 158,
+          "line": 194,
           "column": 7
         }
       ]
@@ -5481,7 +5699,7 @@
         },
         {
           "file": "shared/ui/Modal.tsx",
-          "line": 100,
+          "line": 102,
           "column": 153
         }
       ]
@@ -5529,7 +5747,7 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 268,
+          "line": 302,
           "column": 32
         }
       ]
@@ -5594,6 +5812,20 @@
         }
       ]
     },
+    "d7a6ee9891f6c0b6": {
+      "source": "统计数据处理完成，数据库已压缩至 {size}",
+      "kind": "template",
+      "placeholders": [
+        "size"
+      ],
+      "refs": [
+        {
+          "file": "shared/ui/StatisticsCleanupMenu.tsx",
+          "line": 31,
+          "column": 19
+        }
+      ]
+    },
     "d7e266bdc8064193": {
       "source": "分组名称",
       "kind": "text",
@@ -5632,7 +5864,7 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 322,
+          "line": 360,
           "column": 22
         }
       ]
@@ -5762,7 +5994,7 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 462,
+          "line": 500,
           "column": 11
         }
       ]
@@ -5803,7 +6035,7 @@
         },
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 318,
+          "line": 394,
           "column": 30
         },
         {
@@ -5863,6 +6095,18 @@
           "file": "features/plugins/PluginResourcePanels.tsx",
           "line": 35,
           "column": 71
+        }
+      ]
+    },
+    "e0534b8a4e46a0cb": {
+      "source": "恢复",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/settings/SettingsPage.tsx",
+          "line": 343,
+          "column": 18
         }
       ]
     },
@@ -6019,6 +6263,21 @@
         }
       ]
     },
+    "e382afdb23330dfc": {
+      "source": "已将 {days} 天前的统计数据移入回收站，剩余调用 {calls} 条",
+      "kind": "template",
+      "placeholders": [
+        "days",
+        "calls"
+      ],
+      "refs": [
+        {
+          "file": "shared/ui/StatisticsCleanupMenu.tsx",
+          "line": 51,
+          "column": 13
+        }
+      ]
+    },
     "e3fee05f688708b4": {
       "source": "LLM 调用",
       "kind": "text",
@@ -6079,7 +6338,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 76,
+          "line": 87,
           "column": 17
         }
       ]
@@ -6091,7 +6350,7 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 268,
+          "line": 302,
           "column": 43
         }
       ]
@@ -6161,7 +6420,7 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 428,
+          "line": 466,
           "column": 100
         }
       ]
@@ -6173,7 +6432,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 162,
+          "line": 198,
           "column": 26
         }
       ]
@@ -6288,7 +6547,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 221,
+          "line": 257,
           "column": 16
         }
       ]
@@ -6302,7 +6561,7 @@
       "refs": [
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 434,
+          "line": 472,
           "column": 84
         }
       ]
@@ -6321,6 +6580,20 @@
           "file": "features/settings/PricingSettingsCard.tsx",
           "line": 153,
           "column": 24
+        }
+      ]
+    },
+    "f215fd719429ea1a": {
+      "source": "可恢复 {count} 条记录",
+      "kind": "template",
+      "placeholders": [
+        "count"
+      ],
+      "refs": [
+        {
+          "file": "features/settings/SettingsPage.tsx",
+          "line": 334,
+          "column": 23
         }
       ]
     },
@@ -6392,7 +6665,7 @@
         },
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 312,
+          "line": 349,
           "column": 69
         }
       ]
@@ -6471,7 +6744,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 249,
+          "line": 285,
           "column": 21
         }
       ]
@@ -6557,7 +6830,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 189,
+          "line": 225,
           "column": 21
         }
       ]
@@ -6601,7 +6874,7 @@
         },
         {
           "file": "features/plugins/PluginResourcePanels.tsx",
-          "line": 304,
+          "line": 338,
           "column": 18
         }
       ]
@@ -6758,7 +7031,7 @@
       "refs": [
         {
           "file": "features/home/HomePage.tsx",
-          "line": 201,
+          "line": 204,
           "column": 25
         }
       ]
@@ -6782,7 +7055,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 309,
+          "line": 385,
           "column": 38
         }
       ]
@@ -6814,7 +7087,7 @@
         },
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 180,
+          "line": 216,
           "column": 121
         },
         {
@@ -6843,17 +7116,17 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 71,
+          "line": 82,
           "column": 46
         },
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 201,
+          "line": 237,
           "column": 22
         },
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 216,
+          "line": 252,
           "column": 58
         }
       ]

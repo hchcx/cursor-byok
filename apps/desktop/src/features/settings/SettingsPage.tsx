@@ -17,6 +17,7 @@ import { TitledCard } from "../../shared/ui/TitledCard";
 import { setLocalePreference, useI18n, type LocalePreference } from "../../i18n/store";
 import { useMessage } from "../../shared/ui/message";
 import { appStore, useAppStore } from "../../shared/store/appStore";
+import { formatBytes } from "../../shared/utils/numberFormat";
 import { themeOptions } from "../../shared/theme/theme";
 import styles from "./SettingsPage.module.scss";
 
@@ -32,6 +33,8 @@ export function SettingsPage() {
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearScope, setClearScope] = useState<StatisticsStorageScope>("details");
   const [clearing, setClearing] = useState(false);
+  const [trashBusy, setTrashBusy] = useState(false);
+  const [confirmPurge, setConfirmPurge] = useState(false);
   const [outboundProxy, setOutboundProxy] = useState<ProxySettings | null>(null);
   const [proxyDraft, setProxyDraft] = useState<ProxySettingsInput>({ mode: "default", address: "", auth_enabled: false, username: "", password: "" });
   const [editingProxy, setEditingProxy] = useState(false);
@@ -52,6 +55,14 @@ export function SettingsPage() {
       setTabDraft(next);
     }).catch(report);
   }, [message]);
+  // 清理后文件压缩在后台继续,这里轮询到结束后再停,保证显示的体积是最终值。
+  useEffect(() => {
+    if (!storage?.compacting) return;
+    const timer = window.setInterval(() => {
+      void api.statisticsStorage().then(setStorage).catch(() => setStorage((current) => current && { ...current, compacting: false }));
+    }, 1_000);
+    return () => window.clearInterval(timer);
+  }, [storage?.compacting]);
   useEffect(() => {
     setProxyPort(String(ports.proxy_port));
     setServicePort(String(ports.service_port));
@@ -94,7 +105,7 @@ export function SettingsPage() {
   const clearStorage = async () => {
     try {
       setClearing(true);
-      setStorage(await api.clearStatisticsStorage(clearScope));
+      setStorage(await api.clearStatisticsStorage({ scope: clearScope }));
       setConfirmClear(false);
       await appStore.refresh();
       message(clearScope === "all" ? t("全部统计数据已清理") : t("详细记录已清理"));
@@ -102,6 +113,31 @@ export function SettingsPage() {
       message(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setClearing(false);
+    }
+  };
+  const restoreTrash = async () => {
+    try {
+      setTrashBusy(true);
+      setStorage(await api.restoreStatisticsTrash());
+      await appStore.refresh();
+      message(t("已恢复回收站中的统计数据"));
+    } catch (cause) {
+      message(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setTrashBusy(false);
+    }
+  };
+  const purgeTrash = async () => {
+    try {
+      setTrashBusy(true);
+      setStorage(await api.purgeStatisticsTrash());
+      setConfirmPurge(false);
+      await appStore.refresh();
+      message(t("回收站已彻底清空"));
+    } catch (cause) {
+      message(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setTrashBusy(false);
     }
   };
   const editProxy = () => {
@@ -280,7 +316,8 @@ export function SettingsPage() {
         <div className={styles.storageRow}>
           <div>
             <strong>{t("统计数据")}</strong>
-            <small>{storage ? t("调用记录 {calls} 条 · 追踪记录 {traces} 条", { calls: storage.call_count, traces: storage.trace_count }) : t("计算中…")}</small>
+            <small>{storage ? t("调用记录 {calls} 条 · 追踪记录 {traces} 条 · 数据库 {size}", { calls: storage.call_count, traces: storage.trace_count, size: formatBytes(storage.database_bytes) }) : t("计算中…")}</small>
+            {storage?.compacting && <small>{t("正在后台压缩数据库…")}</small>}
           </div>
           <button
             type="button"
@@ -290,7 +327,46 @@ export function SettingsPage() {
             {t("清理存储空间")}
           </button>
         </div>
+        {storage !== null && storage.trashed_count > 0 && (
+          <div className={styles.storageRow}>
+            <div>
+              <strong>{t("回收站")}</strong>
+              <small>{t("可恢复 {count} 条记录", { count: storage.trashed_count })}</small>
+            </div>
+            <div className={styles.storageActions}>
+              <button
+                type="button"
+                className={styles.textButton}
+                disabled={trashBusy}
+                onClick={() => void restoreTrash()}
+              >
+                {t("恢复")}
+              </button>
+              <button
+                type="button"
+                className={styles.textButton}
+                disabled={trashBusy}
+                onClick={() => setConfirmPurge(true)}
+              >
+                {t("彻底删除")}
+              </button>
+            </div>
+          </div>
+        )}
       </TitledCard>
+      <ConfirmDialog
+        open={confirmPurge}
+        title={t("彻底删除回收站内容？")}
+        busy={trashBusy}
+        cancelLabel={t("取消")}
+        confirmLabel={t("彻底删除")}
+        onCancel={() => setConfirmPurge(false)}
+        onConfirm={() => void purgeTrash()}
+      >
+        <div className={styles.confirmContent}>
+          <small>{t("回收站中的统计数据会被永久删除，数据库在后台压缩，此操作无法撤销。")}</small>
+        </div>
+      </ConfirmDialog>
       <ConfirmDialog
         open={confirmClear}
         title={clearTitle}

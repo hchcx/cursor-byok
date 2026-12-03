@@ -3,10 +3,11 @@ import { api, pluginText, type Overview } from "../../shared/api";
 import { ContributionCalendarChart } from "./charts/ContributionCalendarChart";
 import { DailyTokenUsageChart } from "./charts/DailyTokenUsageChart";
 import { HomeMetrics } from "./metrics/HomeMetrics";
+import { PageActions } from "../../shell/PageActions";
+import { StatisticsCleanupMenu } from "../../shared/ui/StatisticsCleanupMenu";
 import { PageContent } from "../../shell/layout/PageContent";
 import type { VirtualPageSection } from "../../shell/layout/VirtualPage";
 import { OverviewTimeRangeFilter, type OverviewRangePreset, type QuickPreset } from "./overview/OverviewTimeRangeFilter";
-import { PageActions } from "../../shell/PageActions";
 import { appStore, useAppStore } from "../../shared/store/appStore";
 import { formatTimeInput, parseTimeInput } from "../../shared/utils/parseTimeInput";
 import { modelProviderName } from "../../shared/utils/modelProvider";
@@ -180,7 +181,9 @@ export function HomePage() {
   ];
 
   return <>
-    <PageActions><OverviewTimeRangeFilter
+    <PageActions>
+      <StatisticsCleanupMenu trash onCleared={() => void refresh()} />
+      <OverviewTimeRangeFilter
       value={preset}
       quick={quick}
       customOpen={customOpen}

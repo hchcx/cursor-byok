@@ -816,6 +816,32 @@ impl ControlService {
         self.store.clear_all_statistics_storage().await
     }
 
+    pub async fn clear_statistics_storage_before(
+        &self,
+        retention_days: i64,
+    ) -> Result<StatisticsStorage> {
+        self.store
+            .clear_statistics_storage_before(retention_days)
+            .await
+    }
+
+    pub async fn trash_statistics_storage_before(
+        &self,
+        retention_days: i64,
+    ) -> Result<StatisticsStorage> {
+        self.store
+            .trash_statistics_storage_before(retention_days)
+            .await
+    }
+
+    pub async fn restore_trashed_statistics(&self) -> Result<StatisticsStorage> {
+        self.store.restore_trashed_statistics().await
+    }
+
+    pub async fn purge_trashed_statistics(&self) -> Result<StatisticsStorage> {
+        self.store.purge_trashed_statistics().await
+    }
+
     pub async fn proxy_settings(&self) -> Result<ProxySettings> {
         self.store.proxy_settings().await
     }

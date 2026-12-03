@@ -1,12 +1,13 @@
 import { useId, type ReactNode } from "react";
 import { Modal } from "./Modal";
 
-export function ConfirmDialog({ id, open, title, children, busy, wide, cancelLabel = t("取消"), confirmLabel = t("确认"), onCancel, onConfirm }: {
+export function ConfirmDialog({ id, open, title, children, busy, dismissibleWhileBusy, wide, cancelLabel = t("取消"), confirmLabel = t("确认"), onCancel, onConfirm }: {
   id?: string;
   open: boolean;
   title: string;
   children: ReactNode;
   busy?: boolean;
+  dismissibleWhileBusy?: boolean;
   wide?: boolean;
   cancelLabel?: string;
   confirmLabel?: string;
@@ -19,6 +20,7 @@ export function ConfirmDialog({ id, open, title, children, busy, wide, cancelLab
     open={open}
     title={title}
     busy={busy}
+    dismissibleWhileBusy={dismissibleWhileBusy}
     wide={wide}
     role="alertdialog"
     ariaDescribedBy={contentId}

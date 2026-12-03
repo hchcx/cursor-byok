@@ -28,3 +28,17 @@ export function formatCompactInteger(value: number) {
   const fractionDigits = Math.abs(scaled) < 100 ? 1 : 0;
   return `${trimTrailingZeros(scaled.toFixed(fractionDigits))}${unit.suffix}`;
 }
+
+const byteUnits = ["B", "KB", "MB", "GB", "TB"] as const;
+
+/** 按 1024 进制格式化磁盘占用,用于展示数据库文件大小。 */
+export function formatBytes(value: number) {
+  let size = Number.isFinite(value) ? Math.max(0, value) : 0;
+  let unitIndex = 0;
+  while (size >= 1024 && unitIndex < byteUnits.length - 1) {
+    size /= 1024;
+    unitIndex += 1;
+  }
+  const fractionDigits = unitIndex === 0 ? 0 : 1;
+  return `${trimTrailingZeros(size.toFixed(fractionDigits))} ${byteUnits[unitIndex]}`;
+}

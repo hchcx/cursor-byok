@@ -12,7 +12,7 @@ use axum::{
     body::{to_bytes, Body},
     extract::State,
     http::{header, header::CONTENT_TYPE, HeaderValue, Method, Request, Response, StatusCode},
-    routing::{any, get, post, put},
+    routing::{any, delete, get, post, put},
     Router,
 };
 use tower_http::{
@@ -212,6 +212,14 @@ pub fn api_router(service: ControlService) -> Router {
         .route(
             "/__byok-api__/api/settings/storage/statistics",
             get(settings::get_storage).delete(settings::clear_storage),
+        )
+        .route(
+            "/__byok-api__/api/settings/storage/trash/restore",
+            post(settings::restore_storage_trash),
+        )
+        .route(
+            "/__byok-api__/api/settings/storage/trash",
+            delete(settings::purge_storage_trash),
         )
         .route(
             "/__byok-api__/api/settings/proxy",

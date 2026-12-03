@@ -139,9 +139,21 @@ export interface ExternalApiSettings {
 export interface StatisticsStorage {
   call_count: number;
   trace_count: number;
+  database_bytes: number;
+  trashed_count: number;
+  /** 后台压缩是否仍在进行,结束后文件大小才会稳定。 */
+  compacting: boolean;
 }
 
 export type StatisticsStorageScope = "details" | "all";
+
+export interface ClearStatisticsStorageInput {
+  scope?: StatisticsStorageScope;
+  /** 只清理该天数之前的统计数据；提供时忽略 `scope`。 */
+  retention_days?: number;
+  /** 先把数据移入回收站而不是直接删除，之后可以恢复。 */
+  trash?: boolean;
+}
 
 export type ProxyMode = "default" | "custom";
 
@@ -599,7 +611,9 @@ export const api = {
   externalApiSettings: () => request<ExternalApiSettings>("/settings/external-api"),
   setExternalApiSettings: (settings: ExternalApiSettings) => request<ExternalApiSettings>("/settings/external-api", { method: "PUT", body: JSON.stringify(settings) }),
   statisticsStorage: () => request<StatisticsStorage>("/settings/storage/statistics"),
-  clearStatisticsStorage: (scope: StatisticsStorageScope) => request<StatisticsStorage>("/settings/storage/statistics", { method: "DELETE", body: JSON.stringify({ scope }) }),
+  clearStatisticsStorage: (input: ClearStatisticsStorageInput) => request<StatisticsStorage>("/settings/storage/statistics", { method: "DELETE", body: JSON.stringify(input) }),
+  restoreStatisticsTrash: () => request<StatisticsStorage>("/settings/storage/trash/restore", { method: "POST" }),
+  purgeStatisticsTrash: () => request<StatisticsStorage>("/settings/storage/trash", { method: "DELETE" }),
   proxySettings: () => request<ProxySettings>("/settings/proxy"),
   setProxySettings: (settings: ProxySettingsInput) => request<ProxySettings>("/settings/proxy", { method: "PUT", body: JSON.stringify(settings) }),
   tabSettings: () => request<TabSettings>("/settings/tab"),
