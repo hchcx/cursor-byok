@@ -20,6 +20,30 @@
 
 ## 每次发布
 
+### 方式一：一键交互式发布脚本（推荐）
+
+在仓库根目录直接执行：
+
+```powershell
+.\release.ps1
+```
+
+脚本会自动完成以下操作：
+
+1. 校验当前处于 `main` 分支且 `origin` 指向 `hchcx/cursor-byok`；
+2. 提示输入新版本号（直接回车默认 patch + 1）和更新说明（支持多行）；
+3. 自动执行 `cargo fmt --all`、`cargo clippy --workspace --all-targets -- -D warnings`、前端 `npm run check` 与发版脚本单测；
+4. 同步更新五个版本文件，确认后提交并推送到 `origin/main`；
+5. GitHub Actions 的 `Release desktop app` 会将更新说明写入 GitHub Release 正文及更新清单 `notes` 字段。
+
+也支持传参非交互执行或预演：
+
+```powershell
+.\release.ps1 -Version 1.0.5 -Notes "- 修复问题" -DryRun
+```
+
+### 方式二：手动同步版本号
+
 在仓库根目录执行版本同步命令，例如：
 
 ```sh

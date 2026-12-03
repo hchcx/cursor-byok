@@ -21,7 +21,7 @@ function required(options, name) {
   return value;
 }
 
-export function normalizeTauriUpdate(manifest, release, repository, version) {
+export function normalizeTauriUpdate(manifest, release, repository, version, notes) {
   if (manifest.version !== version) {
     throw new Error(
       `updater manifest version ${manifest.version ?? "is missing"}; expected ${version}`,
@@ -62,6 +62,11 @@ export function normalizeTauriUpdate(manifest, release, repository, version) {
     entry.url = publicUrl;
   }
 
+  const trimmedNotes = notes?.trim();
+  if (trimmedNotes) {
+    manifest.notes = trimmedNotes;
+  }
+
   return manifest;
 }
 
@@ -71,6 +76,10 @@ async function main() {
   const releasePath = resolve(required(options, "release"));
   const repository = required(options, "repository");
   const version = required(options, "version").replace(/^v/, "");
+  const notesFile = options.get("notes-file")?.trim();
+  const notes = notesFile
+    ? await readFile(resolve(notesFile), "utf8")
+    : options.get("notes");
 
   if (!/^[^/\s]+\/[^/\s]+$/.test(repository)) {
     throw new Error(`invalid GitHub repository: ${repository}`);
@@ -86,6 +95,7 @@ async function main() {
     release,
     repository,
     version,
+    notes,
   );
   await writeFile(manifestPath, `${JSON.stringify(normalized, null, 2)}\n`);
 }

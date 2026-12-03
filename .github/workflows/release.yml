@@ -175,26 +175,49 @@ jobs:
           path: legacy-update
           merge-multiple: true
 
+      - name: Extract release notes from commit body
+        id: notes
+        shell: bash
+        run: |
+          mkdir -p tauri-update
+          node -e '
+            const { execFileSync } = require("node:child_process");
+            const { writeFileSync } = require("node:fs");
+            const body = execFileSync("git", ["log", "-1", "--format=%b"], { encoding: "utf8" }).trim();
+            if (body) {
+              writeFileSync("tauri-update/release-notes.md", `${body}\n`);
+              console.log("has_notes=true");
+            } else {
+              console.log("has_notes=false");
+            }
+          ' >> "${GITHUB_OUTPUT}"
+
       - name: Generate signed Windows portable update manifest
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
+          HAS_NOTES: ${{ steps.notes.outputs.has_notes }}
         run: |
           asset="cursor-byok-${VERSION}-windows-amd64.zip"
           test -f "legacy-update/${asset}"
           test -f "legacy-update/${asset}.sig"
+          notes_args=()
+          if [[ "${HAS_NOTES}" = "true" ]]; then
+            notes_args=(--notes-file tauri-update/release-notes.md)
+          fi
           node .github/scripts/generate-portable-update.mjs \
             --version "${VERSION}" \
             --repository "${GITHUB_REPOSITORY}" \
             --asset "${asset}" \
             --signature "legacy-update/${asset}.sig" \
-            --output legacy-update/portable-latest.json
+            --output legacy-update/portable-latest.json \
+            "${notes_args[@]}"
 
       - name: Normalize Tauri updater download URLs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.prepare.outputs.version }}
+          HAS_NOTES: ${{ steps.notes.outputs.has_notes }}
         run: |
-          mkdir -p tauri-update
           release_id=$(
             gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
               --jq ".[] | select(.tag_name == \"v${VERSION}\") | .id"
@@ -207,11 +230,16 @@ jobs:
             -H "Accept: application/octet-stream" \
             "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}" \
             > tauri-update/latest.json
+          notes_args=()
+          if [[ "${HAS_NOTES}" = "true" ]]; then
+            notes_args=(--notes-file tauri-update/release-notes.md)
+          fi
           node .github/scripts/normalize-tauri-update.mjs \
             --manifest tauri-update/latest.json \
             --release tauri-update/release.json \
             --repository "${GITHUB_REPOSITORY}" \
-            --version "${VERSION}"
+            --version "${VERSION}" \
+            "${notes_args[@]}"
 
       - name: Upload normalized Tauri updater manifest
         env:
@@ -229,4 +257,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.prepare.outputs.version }}
-        run: gh release edit "v${VERSION}" --draft=false --latest
+          HAS_NOTES: ${{ steps.notes.outputs.has_notes }}
+        run: |
+          notes_args=()
+          if [[ "${HAS_NOTES}" = "true" ]]; then
+            notes_args=(--notes-file tauri-update/release-notes.md)
+          fi
+          gh release edit "v${VERSION}" --draft=false --latest "${notes_args[@]}"
