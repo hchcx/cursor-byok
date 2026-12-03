@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { CallDiagnostics } from "./CallDiagnostics";
 import { CallTable } from "./CallTable";
 import { PageContent } from "../../shell/layout/PageContent";
 import { appStore, useAppStore } from "../../shared/store/appStore";
@@ -29,6 +30,13 @@ export function CallsPage() {
     };
   }, []);
 
-  const content = <div className={styles.page}><CallTable calls={calls} onDetails={(call) => void appStore.openCallDetails(call.call_id)} /></div>;
+  const content = (
+    <div className={styles.page}>
+      <CallDiagnostics calls={calls} />
+      <div className={styles.callList}>
+        <CallTable calls={calls} onDetails={(call) => void appStore.openCallDetails(call.call_id)} />
+      </div>
+    </div>
+  );
   return <PageContent fixed title={t("调用")} contentClassName={styles.pageContent} sections={[{ key: "calls", estimatedHeight: 720, content }]} />;
 }

@@ -37,6 +37,15 @@
     border-color: var(--vscode-focusBorder, #49b0ff);
     color: var(--vscode-focusBorder, #49b0ff);
   }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+
+    &:hover {
+      border-color: var(--vscode-editorWidget-border, rgba(255, 255, 255, 0.16));
+    }
+  }
 }
 
 .icon {

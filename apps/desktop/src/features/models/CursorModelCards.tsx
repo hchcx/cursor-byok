@@ -4,7 +4,7 @@ import Sortable from "sortablejs";
 import type { Model, PluginModelDescriptor } from "../../shared/api";
 import { Card } from "../../shared/ui/Card";
 import { Icon } from "../../shared/ui/Icon";
-import { chevronDownIcon, chevronRightIcon, claudeIcon, dragIcon, editIcon, flatColorOrganizationIcon, openAiIcon } from "../../shared/ui/icons";
+import { chevronDownIcon, chevronRightIcon, claudeIcon, dragIcon, editIcon, flatColorOrganizationIcon, geminiIcon, openAiIcon } from "../../shared/ui/icons";
 import { TruncatedButton } from "../../shared/ui/TruncatedButton";
 import { CursorModelTestResult, type CursorModelTestState } from "./CursorModelTestResult";
 import styles from "./CursorSettings.module.scss";
@@ -26,6 +26,7 @@ type CursorModelCardsProps = {
   testingModelHashes: Set<string>;
   testResults: Map<string, CursorModelTestState>;
   onTest: (model: Model) => void;
+  onEnable: (model: Model) => void;
   onEdit: (model: Model) => void;
   onDuplicate: (model: Model) => void;
   onDelete: (model: Model) => void;
@@ -71,6 +72,7 @@ export function CursorModelCards(props: CursorModelCardsProps) {
           testing={props.testingModelHashes.has(model.model_hash)}
           result={props.testResults.get(model.model_hash)}
           onTest={() => props.onTest(model)}
+          onEnable={() => props.onEnable(model)}
           onEdit={() => props.onEdit(model)}
           onDuplicate={() => props.onDuplicate(model)}
           onDelete={() => props.onDelete(model)}
@@ -150,12 +152,13 @@ function CollapsibleGroup({ label, icon, iconSrc, defaultOpen = true, onSettings
   </Card>;
 }
 
-function ModelListRow({ model, disabled, testing, result, onTest, onEdit, onDuplicate, onDelete }: {
+function ModelListRow({ model, disabled, testing, result, onTest, onEnable, onEdit, onDuplicate, onDelete }: {
   model: Model;
   disabled: boolean;
   testing: boolean;
   result: CursorModelTestState | undefined;
   onTest: () => void;
+  onEnable: () => void;
   onEdit: () => void;
   onDuplicate: () => void;
   onDelete: () => void;
@@ -164,9 +167,11 @@ function ModelListRow({ model, disabled, testing, result, onTest, onEdit, onDupl
     <div className={styles.modelRowName}>
       <span className={styles.modelRowNameText}>{model.display_name}</span>
       <span className={styles.modelRowModelId}>{model.model_id}</span>
+      {!model.enabled && <span className={styles.disabledBadge}>{disabledModelLabel(model)}</span>}
     </div>
     <CursorModelTestResult compact state={result} testing={testing} />
     <div className={styles.modelCardActions}>
+      {!model.enabled && <TruncatedButton size="small" disabled={disabled} label={t("启用")} onClick={onEnable} />}
       <TruncatedButton size="small" disabled={disabled && !testing} label={testing ? t("取消测试") : t("测试")} onClick={onTest} />
       <TruncatedButton size="small" disabled={disabled} label={t("编辑")} onClick={onEdit} />
       <TruncatedButton size="small" disabled={disabled} label={t("复制")} onClick={onDuplicate} />
@@ -203,6 +208,7 @@ function ModelGrid({
   testingModelHashes,
   testResults,
   onTest,
+  onEnable,
   onEdit,
   onDuplicate,
   onDelete,
@@ -273,14 +279,16 @@ function ModelGrid({
               <span className={styles.modelCardModelId}>{model.model_id}</span>
             </div>
             <span className={styles.modelTypeBadge}>
-              <Icon icon={model.type === "anthropic" ? claudeIcon : openAiIcon} />
-              {model.type === "anthropic" ? "Anthropic" : "OpenAI"}
+              <Icon icon={modelTypeIcon(model.type)} />
+              {modelTypeLabel(model.type)}
             </span>
+            {!model.enabled && <span className={styles.disabledBadge}>{disabledModelLabel(model)}</span>}
           </div>
           <div className={styles.modelCardTest}>
             <CursorModelTestResult state={result} testing={testing} />
           </div>
           <div className={styles.modelCardActions}>
+            {!model.enabled && <TruncatedButton size="small" disabled={disabled} label={t("启用")} onClick={() => onEnable(model)} />}
             <TruncatedButton size="small" disabled={disabled && !testing} label={testing ? t("取消测试") : t("测试")} onClick={() => onTest(model)} />
             <TruncatedButton size="small" disabled={disabled} label={t("编辑")} onClick={() => onEdit(model)} />
             <TruncatedButton size="small" disabled={disabled} label={t("复制")} onClick={() => onDuplicate(model)} />
@@ -290,6 +298,12 @@ function ModelGrid({
       </Card>;
     })}
   </div>;
+}
+
+function disabledModelLabel(model: Model) {
+  if (model.disabled_reason === "invalid_api_key") return t("API 密钥无效");
+  if (model.disabled_reason === "model_not_found") return t("模型不存在或不可用");
+  return t("已停用");
 }
 
 function providerGroup(model: Model) {
@@ -313,6 +327,19 @@ function providerDomain(baseUrl: string) {
 
 function typeGroup(model: Model) {
   if (model.type === "anthropic") return { key: "anthropic", label: "Anthropic", icon: claudeIcon };
+  if (model.type === "gemini") return { key: "gemini", label: "Gemini", icon: geminiIcon };
   if (model.openai_endpoint === "/v1/chat/completions") return { key: "openai-chat", label: "OpenAI Chat", icon: openAiIcon };
   return { key: "openai-responses", label: "OpenAI Responses", icon: openAiIcon };
+}
+
+function modelTypeIcon(type: Model["type"]) {
+  if (type === "anthropic") return claudeIcon;
+  if (type === "gemini") return geminiIcon;
+  return openAiIcon;
+}
+
+function modelTypeLabel(type: Model["type"]) {
+  if (type === "anthropic") return "Anthropic";
+  if (type === "gemini") return "Gemini";
+  return "OpenAI";
 }

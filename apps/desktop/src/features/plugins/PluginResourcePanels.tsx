@@ -163,11 +163,45 @@ export function PluginSettingsPanel({ plugin }: { plugin: PluginDescriptor }) {
     try {
       await task();
       await appStore.refreshPlugins();
+      return true;
     } catch (cause) {
       setError(errorText(cause));
+      return false;
     } finally {
       setBusy(null);
     }
+  };
+
+  const syncModels = (providerId: string) => void run(`sync:${providerId}`, async () => {
+    await api.syncPluginModels(plugin.id, providerId);
+  });
+
+  const closeModelManagement = () => {
+    setModelProviderId(null);
+    setError(null);
+  };
+
+  const saveModels = async (enabledByModel: Record<string, boolean>) => {
+    if (busy || !modelProvider) return;
+    const changes = modelProvider.models.flatMap((model) => {
+      const enabled = enabledByModel[model.id] ?? model.enabled;
+      return model.enabled === enabled ? [] : [{ modelId: model.modelId, enabled }];
+    });
+    if (changes.length === 0) {
+      closeModelManagement();
+      return;
+    }
+    const saved = await run("models", async () => {
+      try {
+        for (const { modelId, enabled } of changes) {
+          await api.setPluginModelEnabled(plugin.id, modelProvider.id, modelId, enabled);
+        }
+      } catch (cause) {
+        await appStore.refreshPlugins();
+        throw cause;
+      }
+    });
+    if (saved) closeModelManagement();
   };
 
   const executeResourceAction = async (
@@ -208,10 +242,11 @@ export function PluginSettingsPanel({ plugin }: { plugin: PluginDescriptor }) {
       provider={provider}
       busy={busy !== null}
       syncing={busy === `sync:${provider.id}`}
-      onManageModels={() => setModelProviderId(provider.id)}
-      onSync={() => void run(`sync:${provider.id}`, async () => {
-        await api.syncPluginModels(plugin.id, provider.id);
-      })}
+      onManageModels={() => {
+        setError(null);
+        setModelProviderId(provider.id);
+      }}
+      onSync={() => syncModels(provider.id)}
     />)}
     {plugin.resources.map((resource) => <ResourceList
       key={resource.type}
@@ -225,17 +260,16 @@ export function PluginSettingsPanel({ plugin }: { plugin: PluginDescriptor }) {
         await api.deletePluginResource(plugin.id, resource.type, item.id);
       })}
     />)}
-    {error && <span className={styles.error} role="alert">{error}</span>}
+    {!modelProvider && error && <span className={styles.error} role="alert">{error}</span>}
     {modelProvider && <ModelManagementModal
+      key={modelProvider.id}
       provider={modelProvider}
       busy={busy !== null}
-      onClose={() => setModelProviderId(null)}
-      onSubmit={(enabledByModel) => void run("models", async () => {
-        for (const model of modelProvider.models) {
-          const enabled = enabledByModel[model.id] ?? model.enabled;
-          if (model.enabled !== enabled) await api.setPluginModelEnabled(plugin.id, modelProvider.id, model.modelId, enabled);
-        }
-      })}
+      syncing={busy === `sync:${modelProvider.id}`}
+      error={error}
+      onClose={closeModelManagement}
+      onSubmit={(enabledByModel) => void saveModels(enabledByModel)}
+      onSync={() => syncModels(modelProvider.id)}
     />}
     {resourceAction && <ResourceActionModal
       action={resourceAction.resource.actions.find((item) => item.target === "resource") ?? null}
@@ -269,7 +303,7 @@ function ProviderRow({ provider, busy, syncing, onManageModels, onSync }: {
       </span>
     </div>
     {provider.hasModels && <div className={styles.actions}>
-      <Button size="small" disabled={busy || provider.models.length === 0} onClick={onManageModels}>{t("模型管理")}</Button>
+      <Button size="small" disabled={busy || (!provider.configured && provider.models.length === 0)} onClick={onManageModels}>{t("模型管理")}</Button>
       <Button size="small" disabled={busy} onClick={onSync}>
         {syncing ? t("正在同步…") : t("同步模型")}
       </Button>
@@ -277,18 +311,17 @@ function ProviderRow({ provider, busy, syncing, onManageModels, onSync }: {
   </Card>;
 }
 
-function ModelManagementModal({ provider, busy, onClose, onSubmit }: {
+function ModelManagementModal({ provider, busy, syncing, error, onClose, onSubmit, onSync }: {
   provider: PluginProviderDescriptor;
   busy: boolean;
+  syncing: boolean;
+  error: string | null;
   onClose: () => void;
   onSubmit: (enabledByModel: Record<string, boolean>) => void;
+  onSync: () => void;
 }) {
   const { locale } = useI18n();
   const [enabledByModel, setEnabledByModel] = useState<Record<string, boolean>>({});
-
-  useEffect(() => {
-    setEnabledByModel(Object.fromEntries(provider.models.map((model) => [model.id, model.enabled])));
-  }, [provider.models]);
 
   const setAll = (enabled: boolean) => {
     setEnabledByModel(Object.fromEntries(provider.models.map((model) => [model.id, enabled])));
@@ -299,6 +332,7 @@ function ModelManagementModal({ provider, busy, onClose, onSubmit }: {
     open
     title={t("{name} 模型管理", { name: pluginText(provider.displayName, locale) })}
     busy={busy}
+    banner={error && <span className={styles.error} role="alert">{error}</span>}
     onClose={onClose}
     onSubmit={() => onSubmit(enabledByModel)}
     submitLabel={t("确定")}
@@ -306,6 +340,9 @@ function ModelManagementModal({ provider, busy, onClose, onSubmit }: {
     <div className={styles.modelToolbar}>
       <Button size="small" disabled={busy || provider.models.length === 0} onClick={() => setAll(true)}>{t("全选")}</Button>
       <Button size="small" disabled={busy || provider.models.length === 0} onClick={() => setAll(false)}>{t("全不选")}</Button>
+      <Button size="small" disabled={busy} onClick={onSync}>
+        {syncing ? t("正在同步…") : t("同步模型")}
+      </Button>
     </div>
     <div className={styles.modelTableWrap}>
       <table className={styles.modelTable}>
@@ -314,6 +351,7 @@ function ModelManagementModal({ provider, busy, onClose, onSubmit }: {
           {provider.models.map((model) => <tr key={model.id}>
             <td><div className={styles.modelName}>
               <strong>{model.displayName}</strong>
+              {model.displayName !== model.modelId && <span>{model.modelId}</span>}
               {model.description && <span>{model.description}</span>}
             </div></td>
             <td><Switch

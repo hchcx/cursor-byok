@@ -1,7 +1,7 @@
 import type { AdRuntime } from "../shell/ads/types";
 import type { CommitPromptLocale, Locale } from "../i18n/runtime";
 
-export type ModelType = "openai" | "anthropic";
+export type ModelType = "openai" | "anthropic" | "gemini";
 
 export interface Model {
   model_hash: string;
@@ -12,6 +12,17 @@ export interface Model {
   base_url: string;
   use_full_url: boolean;
   api_key: string;
+  /** 已配置的备用密钥数量；明文不会返回给前端。 */
+  backup_api_key_count: number;
+  /** 每把密钥的并发上限，0 表示不限。 */
+  max_concurrency_per_key: number;
+  /** 模型是否可用；停用后不会出现在 Cursor/BYOK 可选目录。 */
+  enabled: boolean;
+  /** 是否允许模型测试在确定性失败后自动停用。 */
+  auto_disable: boolean;
+  /** 结构化停用原因：invalid_api_key / model_not_found。 */
+  disabled_reason: "invalid_api_key" | "model_not_found" | null;
+  disabled_at_ms: number | null;
   tooltip_data: string;
   model_id: string;
   reasoning_effort: string | null;
@@ -39,6 +50,12 @@ export interface ModelInput {
   base_url: string;
   use_full_url: boolean;
   api_key: string;
+  /** 备用密钥明文数组；省略表示保持不变，传 [] 表示清空。 */
+  backup_api_keys?: string[];
+  /** 每把密钥的并发上限，0 表示不限，范围 0–1024；省略表示保持不变。 */
+  max_concurrency_per_key?: number;
+  /** 是否允许模型测试在确定性失败后自动停用；省略表示保持不变。 */
+  auto_disable?: boolean;
   tooltip_data: string;
   model_id: string;
   reasoning_effort: string | null;
@@ -59,6 +76,7 @@ export interface ModelInput {
 export interface ModelDiscoveryInput {
   type: ModelType;
   base_url: string;
+  use_full_url: boolean;
   api_key: string;
   custom_headers_enabled: boolean;
   custom_headers: Record<string, string>;
@@ -475,6 +493,29 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+export type ProxyDiagnosticSnapshot = {
+  enabled: boolean;
+  observations: Array<{
+    at_ms: number;
+    operation: string;
+    method: string;
+    format: string;
+    status: number;
+    response_headers_ms: number;
+  }>;
+};
+
+type RecordedRequestShape = {
+  fields: string[];
+  input_count: number | null;
+  tool_count: number | null;
+  streaming: boolean | null;
+};
+export type RecordedRequestComparison = {
+  left: RecordedRequestShape | null;
+  right: RecordedRequestShape | null;
+};
+
 export const api = {
   ads: (disabledAdIds: Iterable<string>, locale: Locale) => {
     const value = [...disabledAdIds].join(",");
@@ -493,6 +534,7 @@ export const api = {
   previewV0049Models: () => request<LegacyModelImportPreview>("/models/import-v0049"),
   importV0049Models: () => request<LegacyModelImportResult>("/models/import-v0049", { method: "POST" }),
   updateModel: (hash: string, model: ModelInput) => request<Model>(`/models/${hash}`, { method: "PUT", body: JSON.stringify(model) }),
+  setModelEnabled: (hash: string, enabled: boolean) => request<Model>(`/models/${encodeURIComponent(hash)}/enabled`, { method: "PUT", body: JSON.stringify({ enabled }) }),
   deleteModel: (hash: string) => request<void>(`/models/${hash}`, { method: "DELETE" }),
   testModel: (hash: string, testId: string, signal?: AbortSignal) => request<ModelConnectivityResult>(`/models/${encodeURIComponent(hash)}/test/${encodeURIComponent(testId)}`, { method: "POST", signal }),
   cancelModelTest: (hash: string, testId: string) => request<void>(`/models/${encodeURIComponent(hash)}/test/${encodeURIComponent(testId)}`, { method: "DELETE" }),
@@ -536,6 +578,14 @@ export const api = {
   setCursorEnabled: (enabled: boolean) => request<CursorHarnessStatus>("/harness/cursor/enabled", { method: "PUT", body: JSON.stringify({ enabled }) }),
   calls: () => request<LlmCall[]>("/llm-calls?limit=200"),
   call: (id: string) => request<CallDetail>(`/llm-calls/${encodeURIComponent(id)}`),
+  compareRecordedRequests: (left: string, right: string) => request<RecordedRequestComparison>(
+    `/llm-calls/compare?${new URLSearchParams({ left, right })}`,
+  ),
+  proxyDiagnostics: () => request<ProxyDiagnosticSnapshot>("/proxy-diagnostics"),
+  setProxyDiagnostics: (enabled: boolean) => request<ProxyDiagnosticSnapshot>("/proxy-diagnostics", {
+    method: "PUT",
+    body: JSON.stringify({ enabled }),
+  }),
   openCallDetails: async (id: string) => {
     const url = new URL(window.location.href);
     url.hash = `/calls/${encodeURIComponent(id)}`;

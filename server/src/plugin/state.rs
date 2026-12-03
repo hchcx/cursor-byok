@@ -142,6 +142,8 @@ pub struct StoredModel {
     pub enabled: bool,
     #[serde(default)]
     pub private_data: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resource_ids: Vec<String>,
 }
 
 fn default_model_enabled() -> bool {
@@ -190,6 +192,7 @@ impl StoredModel {
                 .get("privateData")
                 .cloned()
                 .unwrap_or(serde_json::Value::Null),
+            resource_ids: Vec::new(),
         })
     }
 

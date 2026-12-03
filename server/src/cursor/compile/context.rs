@@ -21,13 +21,14 @@ pub async fn hydrate(
     request: &pb::AgentRunRequest,
     context_sync: &RequestContextSynchronizer,
 ) -> Result<pb::RequestContext> {
-    let mut context = request_context(request).cloned().unwrap_or_default();
+    let supplied_context = request_context(request);
+    let mut context = supplied_context.cloned().unwrap_or_default();
     let Some(parts) = request
         .action
         .as_ref()
         .and_then(|action| action.request_context_parts.as_ref())
     else {
-        if is_background_completion(request) {
+        if supplied_context.is_none() && is_background_completion(request) {
             return context_sync
                 .load(request.conversation_id.as_deref().unwrap_or_default())
                 .await;
@@ -190,8 +191,27 @@ pub fn request_context(request: &pb::AgentRunRequest) -> Option<&pb::RequestCont
             pb::conversation_action::Action::ExecutePlanAction(action) => {
                 action.request_context.as_ref()
             }
+            pb::conversation_action::Action::BackgroundTaskCompletionAction(action) => {
+                action.request_context.as_ref()
+            }
             _ => None,
         })
+}
+
+#[test]
+fn background_completion_uses_the_supplied_request_context() {
+    // Field 3 is the RequestContext message in the 3.32.24 descriptor.
+    let completion = pb::BackgroundTaskCompletionAction::decode(&[0x1a, 0x00][..]).unwrap();
+    let request = pb::AgentRunRequest {
+        action: Some(pb::ConversationAction {
+            action: Some(pb::conversation_action::Action::BackgroundTaskCompletionAction(
+                completion,
+            )),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert!(request_context(&request).is_some());
 }
 
 pub fn compile_context(context: &pb::RequestContext, today: &str) -> String {

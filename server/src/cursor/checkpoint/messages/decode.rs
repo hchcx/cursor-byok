@@ -59,6 +59,7 @@ pub fn decode(data: &[u8], internal_id: String) -> Result<CanonicalMessage> {
         origin,
         content,
         runtime_event_id,
+        background_completions: Vec::new(),
     })
 }
 

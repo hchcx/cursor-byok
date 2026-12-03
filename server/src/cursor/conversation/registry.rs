@@ -5,7 +5,10 @@ use std::{collections::HashMap, sync::Arc};
 use tokio::sync::{mpsc, Mutex, Notify};
 
 use crate::{
-    cursor::{prompting::PromptCompiler, transport::TransportHandle},
+    cursor::{
+        prompting::PromptCompiler, tools::local_task::LocalTaskScheduler,
+        transport::TransportHandle,
+    },
     model::{ConversationId, RunId},
     provider::Provider,
     run::{CommandResult, RunHandle},
@@ -28,6 +31,7 @@ pub(crate) struct ConversationDependencies {
     pub web_cache: WebCache,
     /// 本地 rules 服务的 md 存储目录;编译请求上下文时合并其中的规则。
     pub local_rules_dir: Option<std::path::PathBuf>,
+    pub local_tasks: Option<LocalTaskScheduler>,
 }
 
 struct RegistryInner {
@@ -51,6 +55,11 @@ impl ConversationRegistry {
         web_cache: WebCache,
         local_rules_dir: Option<std::path::PathBuf>,
     ) -> Self {
+        let local_tasks = std::env::var("CURSOR_BYOK_LOCAL_TASK_WORKERS")
+            .ok()
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .filter(|workers| (1..=8).contains(workers))
+            .map(|workers| LocalTaskScheduler::new(provider.clone(), workers));
         Self {
             inner: Arc::new(RegistryInner {
                 current: Mutex::new(HashMap::new()),
@@ -62,6 +71,7 @@ impl ConversationRegistry {
                     compiler,
                     web_cache,
                     local_rules_dir,
+                    local_tasks,
                 },
             }),
         }
@@ -105,56 +115,52 @@ impl ConversationRegistry {
         if compiled.delivery == MessageDelivery::Ignore {
             return CommandResult::Applied;
         }
-        let active = self
-            .inner
-            .current
-            .lock()
-            .await
-            .get(conversation_id)
-            .cloned();
-        let Some(active) = active else {
-            self.inner
-                .pending
-                .lock()
-                .await
-                .entry(conversation_id.clone())
-                .or_default()
-                .push(compiled);
-            return CommandResult::RunEnded;
-        };
-        if compiled
-            .target_run_id
-            .as_ref()
-            .is_some_and(|target| target != &active.run_id)
-        {
-            return CommandResult::StaleTarget;
-        }
-        let pending = compiled.clone();
-        let result = match compiled.delivery {
-            MessageDelivery::Ignore => CommandResult::Applied,
-            MessageDelivery::InsertMessages => {
-                active
-                    .handle
-                    .insert_messages(compiled.event_id, compiled.messages)
-                    .await
+        let mut last = None;
+        let mut result = CommandResult::RunEnded;
+        loop {
+            let active = {
+                let current = self.inner.current.lock().await;
+                match current.get(conversation_id) {
+                    Some(active) if last.as_ref() != Some(&active.run_id) => active.clone(),
+                    _ => {
+                        self.inner
+                            .pending
+                            .lock()
+                            .await
+                            .entry(conversation_id.clone())
+                            .or_default()
+                            .push(compiled);
+                        return result;
+                    }
+                }
+            };
+            if compiled
+                .target_run_id
+                .as_ref()
+                .is_some_and(|target| target != &active.run_id)
+            {
+                return CommandResult::StaleTarget;
             }
-            MessageDelivery::BreakMessages => {
-                active
-                    .handle
-                    .break_messages(compiled.event_id, compiled.messages)
-                    .await
+            result = match compiled.delivery {
+                MessageDelivery::Ignore => unreachable!(),
+                MessageDelivery::InsertMessages => {
+                    active
+                        .handle
+                        .insert_messages(compiled.event_id.clone(), compiled.messages.clone())
+                        .await
+                }
+                MessageDelivery::BreakMessages => {
+                    active
+                        .handle
+                        .break_messages(compiled.event_id.clone(), compiled.messages.clone())
+                        .await
+                }
+            };
+            if !matches!(result, CommandResult::RunClosing | CommandResult::RunEnded) {
+                return result;
             }
-        };
-        if matches!(result, CommandResult::RunClosing | CommandResult::RunEnded) {
-            self.inner
-                .pending
-                .lock()
-                .await
-                .entry(conversation_id.clone())
-                .or_default()
-                .push(pending);
+            last = Some(active.run_id);
         }
-        result
     }
 
     pub(crate) async fn release(&self, conversation_id: &ConversationId, run_id: &RunId) {

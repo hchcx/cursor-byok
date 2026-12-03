@@ -21,7 +21,9 @@ use cursor_server::{
         proto::{agent::v1 as pb, aiserver::v1 as ai},
     },
     cursor::transport::TransportRegistry,
+    model::ConversationId,
     network::NetworkClients,
+    store::Store,
 };
 use flate2::{write::GzEncoder, Compression};
 use prost::Message;
@@ -137,4 +139,99 @@ async fn bidi_append_gzip_body_is_decompressed_before_protobuf_decode() {
     let text = std::str::from_utf8(&body).unwrap();
     assert!(text.contains("BidiAppend contains no AgentClientMessage"));
     assert!(!text.contains("protobuf decode error"));
+}
+
+/// Cursor 3.32.24 sends `BidiAppendRequest.data_binary` (tag 4) instead of the
+/// hex `data` (tag 1) unless the `bidi_append_binary_encoding_disabled` switch
+/// is on, so both encodings must reach the same routing decision.
+fn append_request(request_id: &str, message: &pb::AgentClientMessage) -> ai::BidiAppendRequest {
+    ai::BidiAppendRequest {
+        data: String::new(),
+        request_id: Some(ai::BidiRequestId {
+            request_id: request_id.into(),
+        }),
+        append_seqno: 0,
+        data_binary: message.encode_to_vec(),
+    }
+}
+
+fn background_completion(conversation_id: &str) -> pb::AgentClientMessage {
+    pb::AgentClientMessage {
+        message: Some(pb::agent_client_message::Message::RunRequest(
+            pb::AgentRunRequest {
+                conversation_id: Some(conversation_id.into()),
+                action: Some(pb::ConversationAction {
+                    action: Some(
+                        pb::conversation_action::Action::BackgroundTaskCompletionAction(
+                            pb::BackgroundTaskCompletionAction::default(),
+                        ),
+                    ),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )),
+    }
+}
+
+fn bidi_router(store: Store) -> axum::Router {
+    let assets = PromptAssets::load(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("prompt/cursor")
+            .as_path(),
+    )
+    .unwrap();
+    let clients = NetworkClients::new(store.clone());
+    let provider = Arc::new(fake_provider::FakeProvider::default());
+    // A completion with no model never runs by itself; keep a pending stream so
+    // a stray run cannot fail on a missing fake response.
+    provider.push_pending();
+    let registry = TransportRegistry::new(store, provider, PromptCompiler::new(assets));
+    cursor::router(registry, clients).unwrap()
+}
+
+async fn post_bidi(router: axum::Router, wire: &ai::BidiAppendRequest) -> axum::response::Response {
+    router
+        .oneshot(
+            Request::post("/aiserver.v1.BidiService/BidiAppend")
+                .header(header::CONTENT_TYPE, "application/proto")
+                .body(Body::from(wire.encode_to_vec()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn binary_append_routes_a_background_completion_to_its_local_conversation() {
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .ensure_conversation(&ConversationId::new("local-conversation"))
+        .await
+        .unwrap();
+    let wire = append_request(
+        "background-completion-request",
+        &background_completion("local-conversation"),
+    );
+
+    let response = post_bidi(bidi_router(store), &wire).await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn background_completion_for_an_unknown_conversation_does_not_run_locally() {
+    let (_directory, store) = fixtures::temp_store().await;
+    let wire = append_request(
+        "unknown-conversation-request",
+        &background_completion("unknown-conversation"),
+    );
+
+    let response = post_bidi(bidi_router(store), &wire).await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = to_bytes(response.into_body(), 4096).await.unwrap();
+    assert!(std::str::from_utf8(&body)
+        .unwrap()
+        .contains("first BidiAppend message must select a model"));
 }

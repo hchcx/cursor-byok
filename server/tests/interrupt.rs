@@ -1090,6 +1090,8 @@ async fn injected_user_context_interrupts_automatic_compaction() {
             base_url: "https://example.com/v1/chat/completions".into(),
             use_full_url: true,
             api_key: "test-key".into(),
+            backup_api_keys: None,
+            max_concurrency_per_key: None,
             tooltip_data: "Test Model".into(),
             model_id: "test-model".into(),
             reasoning_effort: None,
@@ -1105,6 +1107,7 @@ async fn injected_user_context_interrupts_automatic_compaction() {
             anthropic_max_tokens: None,
             anthropic_thinking_effort: None,
             thinking_budget_tokens: None,
+            auto_disable: None,
         })
         .await
         .unwrap();

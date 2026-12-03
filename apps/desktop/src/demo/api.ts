@@ -21,8 +21,8 @@ const models: Model[] = [
   createModel({ hash: "mock-o3", order: 4, name: "o3", type: "openai", url: "https://api.openai.com", modelId: "o3" }),
   createModel({ hash: "mock-deepseek-v3", order: 5, name: "DeepSeek V3.2", type: "openai", url: "https://api.deepseek.com", modelId: "deepseek-chat", endpoint: "/v1/chat/completions" }),
   createModel({ hash: "mock-deepseek-r1", order: 6, name: "DeepSeek R1", type: "openai", url: "https://api.deepseek.com", modelId: "deepseek-reasoner", endpoint: "/v1/chat/completions" }),
-  createModel({ hash: "mock-gemini-pro", order: 7, name: "Gemini 2.5 Pro", type: "openai", url: "https://generativelanguage.googleapis.com", modelId: "gemini-2.5-pro", endpoint: "/v1beta/openai/chat/completions" }),
-  createModel({ hash: "mock-gemini-flash", order: 8, name: "Gemini 2.5 Flash", type: "openai", url: "https://generativelanguage.googleapis.com", modelId: "gemini-2.5-flash", endpoint: "/v1beta/openai/chat/completions" }),
+  createModel({ hash: "mock-gemini-pro", order: 7, name: "Gemini 3 Pro", type: "gemini", url: "https://generativelanguage.googleapis.com", modelId: "gemini-3-pro-preview" }),
+  createModel({ hash: "mock-gemini-flash", order: 8, name: "Gemini 3 Flash", type: "gemini", url: "https://generativelanguage.googleapis.com", modelId: "gemini-3-flash-preview" }),
   createModel({ hash: "mock-qwen-max", order: 9, name: "Qwen3 Max", type: "openai", url: "https://dashscope.aliyuncs.com/compatible-mode", modelId: "qwen3-max", endpoint: "/v1/chat/completions" }),
   createModel({ hash: "mock-qwen-plus", order: 10, name: "Qwen Plus", type: "openai", url: "https://dashscope.aliyuncs.com/compatible-mode", modelId: "qwen-plus", endpoint: "/v1/chat/completions" }),
   createModel({ hash: "mock-kimi-k2", order: 11, name: "Kimi K2", type: "openai", url: "https://api.moonshot.cn", modelId: "kimi-k2-0711-preview", endpoint: "/v1/chat/completions" }),
@@ -31,6 +31,7 @@ const models: Model[] = [
   createModel({ hash: "mock-glm-air", order: 14, name: "GLM-4.5-Air", type: "openai", url: "https://open.bigmodel.cn", modelId: "glm-4.5-air", endpoint: "/api/paas/v4/chat/completions" }),
   createModel({ hash: "mock-mistral-large", order: 15, name: "Mistral Large", type: "openai", url: "https://api.mistral.ai", modelId: "mistral-large-latest", endpoint: "/v1/chat/completions" }),
   createModel({ hash: "mock-mistral-small", order: 16, name: "Mistral Small", type: "openai", url: "https://api.mistral.ai", modelId: "mistral-small-latest", endpoint: "/v1/chat/completions" }),
+  createModel({ hash: "mock-gemini-3-pro", order: 17, name: "Gemini 3 Pro", type: "gemini", url: "https://generativelanguage.googleapis.com", modelId: "gemini-3-pro-preview" }),
 ];
 
 const calls: LlmCall[] = Array.from({ length: 24 }, (_, index) => {
@@ -46,8 +47,12 @@ const calls: LlmCall[] = Array.from({ length: 24 }, (_, index) => {
     model_hash: model.model_hash,
     provider_type: model.type,
     provider_url: model.base_url,
-    request_type: model.type === "anthropic" ? "messages" : "responses",
-    request_url: model.type === "anthropic" ? `${model.base_url}/v1/messages` : `${model.base_url}${model.openai_endpoint}`,
+    request_type: model.type === "anthropic" ? "messages" : model.type === "gemini" ? "gemini" : "responses",
+    request_url: model.type === "anthropic"
+      ? `${model.base_url}/v1/messages`
+      : model.type === "gemini"
+        ? `${model.base_url}/v1beta/models/${model.model_id}:streamGenerateContent?alt=sse`
+        : `${model.base_url}${model.openai_endpoint}`,
     model_id: model.model_id,
     display_name: model.display_name,
     reasoning_effort: index % 2 === 0 ? "high" : null,
@@ -121,6 +126,11 @@ export function installDemoApi() {
     if (path === "/models/import-v0049") return json({ imported: 0, skipped: 0, total: 0 });
     if (/^\/models\/[^/]+\/test\/[^/]+$/.test(path) && method === "POST") {
       return json({ duration_ms: 1_284, first_valid_response_ms: 418, output_tokens: 42, tokens_per_second: 38.6, tokens_estimated: false, output: "Mock connectivity test passed." });
+    }
+    if (/^\/models\/[^/]+\/enabled$/.test(path) && method === "PUT") {
+      const enabled = Boolean((body as { enabled?: unknown } | null)?.enabled);
+      const model = models[0];
+      return json({ ...model, enabled });
     }
     if (/^\/models\/[^/]+\/test\/[^/]+$/.test(path) || /^\/models\/[^/]+$/.test(path)) {
       return method === "DELETE" ? empty() : json(models[0]);
@@ -206,9 +216,16 @@ function createModel({ hash, order, name, type, url, modelId, endpoint = "/v1/re
     base_url: url,
     use_full_url: false,
     api_key: "demo-key",
+    // 仅返回已配置数量，绝不回显备用密钥明文。
+    backup_api_key_count: order === 3 ? 2 : 0,
+    max_concurrency_per_key: order === 3 ? 2 : 0,
+    enabled: true,
+    auto_disable: false,
+    disabled_reason: null,
+    disabled_at_ms: null,
     tooltip_data: `${name} Mock 通道`,
     model_id: modelId,
-    reasoning_effort: type === "openai" ? "high" : null,
+    reasoning_effort: type === "anthropic" ? null : "high",
     openai_endpoint: type === "openai" ? endpoint : "",
     openai_extra_params_enabled: false,
     openai_extra_params: {},
@@ -217,7 +234,7 @@ function createModel({ hash, order, name, type, url, modelId, endpoint = "/v1/re
     anthropic_extra_params_enabled: false,
     anthropic_extra_params: {},
     context_window_tokens: 200_000,
-    max_completion_tokens: type === "openai" ? 32_000 : null,
+    max_completion_tokens: type === "anthropic" ? null : 32_000,
     anthropic_max_tokens: type === "anthropic" ? 32_000 : null,
     anthropic_thinking_effort: type === "anthropic" ? "high" : null,
     thinking_budget_tokens: null,

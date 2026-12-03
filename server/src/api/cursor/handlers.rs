@@ -25,6 +25,7 @@ use crate::{
         },
         transport::{TransportParent, TransportRegistry},
     },
+    model::ConversationId,
     Result,
 };
 
@@ -260,6 +261,23 @@ async fn bidi_handler(
         true
     } else if registry.upstream(&decoded.request_id).await {
         false
+    } else if background_completion_for_local_conversation(
+        &registry,
+        &decoded,
+        conversation_id.as_deref(),
+    )
+    .await?
+    {
+        // Cursor 3.32.24 dispatches a background completion as a fresh request
+        // that may omit the model, so serve it here when this server owns the
+        // conversation. Anything else keeps the historical missing-model error:
+        // a Cursor-hosted conversation must never be replayed locally.
+        tracing::info!(
+            request_id = decoded.request_id,
+            conversation_id = conversation_id.as_deref().unwrap_or_default(),
+            "routing Cursor background completion to the local conversation"
+        );
+        true
     } else {
         trace.resume();
         trace.request(
@@ -342,6 +360,28 @@ async fn bidi_handler(
         HeaderValue::from_static("application/proto"),
     );
     Ok(response)
+}
+
+/// Cursor 3.32.24 can start a background completion on a fresh request id
+/// without repeating `requested_model`. It is served locally only when this
+/// server stored the conversation; every other case keeps the caller's
+/// missing-model error so a Cursor-hosted conversation is never replayed here.
+async fn background_completion_for_local_conversation(
+    registry: &TransportRegistry,
+    decoded: &bidi::DecodedAppend,
+    conversation_id: Option<&str>,
+) -> Result<bool> {
+    if !decoded.is_background_task_completion() {
+        return Ok(false);
+    }
+    let Some(conversation_id) = conversation_id else {
+        return Ok(false);
+    };
+    Ok(registry
+        .store()
+        .conversation(&ConversationId::new(conversation_id))
+        .await?
+        .is_some())
 }
 
 fn trace_outcome(

@@ -20,6 +20,8 @@ use super::{context, images};
 pub(crate) enum RuntimeAction {
     Inject(pb::InjectContextAction),
     UserMessage(pb::UserMessageAction),
+    ExecutePlan(pb::ExecutePlanAction),
+    BackgroundCompletion(pb::BackgroundTaskCompletionAction),
 }
 
 pub(crate) async fn compile_user_message_action(
@@ -116,6 +118,7 @@ pub(crate) async fn compile_injection(
                     }],
                 },
                 runtime_event_id: Some(event_id),
+                background_completions: Vec::new(),
             })
         }
         None => Err(Error::Protocol(
@@ -297,6 +300,7 @@ async fn message(
             parts: images::parts(user, text, blobs).await?,
         },
         runtime_event_id: Some(event_id),
+        background_completions: Vec::new(),
     })
 }
 

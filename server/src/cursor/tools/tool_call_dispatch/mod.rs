@@ -3,6 +3,7 @@ mod edit;
 mod exec;
 mod interaction;
 mod local;
+pub(super) use local::{is_local_task, start_local_task};
 mod search;
 
 use std::collections::BTreeMap;

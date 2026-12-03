@@ -1,5 +1,8 @@
 //! Executes and consumes one streaming provider call.
-use std::{collections::btree_map::Entry, collections::BTreeMap, time::Instant};
+use std::{
+    collections::{btree_map::Entry, BTreeMap},
+    time::{Duration, Instant},
+};
 
 use futures_util::StreamExt;
 use tokio::sync::mpsc;
@@ -23,6 +26,11 @@ pub struct ModelCycleResult {
     pub finish_reason: FinishReason,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct RateLimit {
+    pub(super) retry_after: Option<Duration>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelCycleFailure {
     pub failure: RunFailure,
@@ -30,6 +38,7 @@ pub struct ModelCycleFailure {
     pub partial_reasoning: String,
     pub usage: Option<Usage>,
     pub retryable: bool,
+    pub(super) rate_limit: Option<RateLimit>,
 }
 
 struct OpenTool {
@@ -84,6 +93,24 @@ pub async fn consume_model_cycle(
         };
         let event = match next {
             Ok(event) => event,
+            Err(crate::Error::ProviderRateLimited {
+                message,
+                retry_after,
+            }) => {
+                return Err(Box::new(ModelCycleFailure {
+                    failure: RunFailure::Provider(message),
+                    retryable: text.is_empty()
+                        && reasoning.is_empty()
+                        && !text_open
+                        && thinking_started.is_none()
+                        && tools.is_empty()
+                        && finish.is_none(),
+                    partial_text: text,
+                    partial_reasoning: reasoning,
+                    usage,
+                    rate_limit: Some(RateLimit { retry_after }),
+                }));
+            }
             Err(error) => {
                 return Err(failure(error.into(), text, reasoning, usage));
             }
@@ -385,6 +412,7 @@ fn failure(
         partial_reasoning,
         usage,
         retryable,
+        rate_limit: None,
     })
 }
 
@@ -415,6 +443,7 @@ fn terminal_failure(
         partial_reasoning,
         usage,
         retryable: false,
+        rate_limit: None,
     })
 }
 

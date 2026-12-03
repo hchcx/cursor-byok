@@ -147,6 +147,7 @@ fn model_input(model: LegacyModel) -> Result<ModelConfigInput> {
     let model_type = match model.model_type.trim().to_ascii_lowercase().as_str() {
         "openai" => ModelType::OpenAi,
         "anthropic" => ModelType::Anthropic,
+        "gemini" => ModelType::Gemini,
         value => {
             return Err(Error::Config(format!(
                 "unsupported v0.0.49 model type: {value}"
@@ -163,6 +164,9 @@ fn model_input(model: LegacyModel) -> Result<ModelConfigInput> {
         base_url,
         use_full_url,
         api_key: model.api_key,
+        backup_api_keys: None,
+        max_concurrency_per_key: None,
+        auto_disable: None,
         tooltip_data: if model.tooltip_data.trim().is_empty() {
             model.display_name
         } else {
@@ -205,6 +209,11 @@ fn legacy_request_configuration(
             let use_full_url = url_path_ends_with(&base_url, "/messages");
             Ok((base_url, String::new(), use_full_url))
         }
+        ModelType::Gemini => {
+            // 旧配置可能保存完整的 streamGenerateContent 地址；统一还原为 API 根地址，
+            // 到请求时再由模型标识重建完整 URL（含 alt=sse）。
+            Ok((gemini_base_url(&base_url), String::new(), false))
+        }
         ModelType::OpenAi => {
             let detected = openai_protocol_from_url(&base_url);
             let configured = match openai_endpoint.trim() {
@@ -243,6 +252,28 @@ fn url_path_ends_with(value: &str, suffix: &str) -> bool {
             .to_ascii_lowercase()
             .ends_with(suffix)
     })
+}
+
+/// v0.0.49 的 Gemini 模型可能把完整流式地址写进 baseURL。
+/// 去掉 `/models/<id>:streamGenerateContent` 段，保留 API 根路径。
+fn gemini_base_url(value: &str) -> String {
+    let Ok(mut url) = reqwest::Url::parse(value) else {
+        return value.into();
+    };
+    let path = url.path().to_owned();
+    if !path
+        .to_ascii_lowercase()
+        .ends_with(":streamgeneratecontent")
+    {
+        return value.into();
+    }
+    let Some(index) = path.rfind("/models/") else {
+        return value.into();
+    };
+    url.set_path(&path[..index]);
+    url.set_query(None);
+    url.set_fragment(None);
+    url.into()
 }
 
 fn enabled_json_object(enabled: bool, value: &str) -> Result<serde_json::Value> {

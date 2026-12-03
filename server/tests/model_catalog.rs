@@ -71,6 +71,9 @@ fn model_input(model_id: &str) -> ModelConfigInput {
         base_url: "https://provider.example/v1".into(),
         use_full_url: false,
         api_key: "provider-secret".into(),
+        backup_api_keys: None,
+        max_concurrency_per_key: None,
+        auto_disable: None,
         tooltip_data: String::new(),
         model_id: model_id.into(),
         reasoning_effort: None,
@@ -151,5 +154,40 @@ async fn empty_catalogs_do_not_fall_back_to_official_models() {
 
     for path in CATALOG_PATHS {
         assert_catalog(router.clone(), path, &[]).await;
+    }
+}
+
+#[tokio::test]
+async fn disabled_models_are_excluded_from_every_catalog() {
+    let (_directory, store) = fixtures::temp_store().await;
+    let first = store.create_model(&model_input("first-model")).await.unwrap();
+    let mut second_input = model_input("second-model");
+    second_input.sort_order = 1;
+    let second = store.create_model(&second_input).await.unwrap();
+    store
+        .set_model_enabled(&second.model_hash, false)
+        .await
+        .unwrap();
+    let router = catalog_router(store);
+
+    for path in CATALOG_PATHS {
+        assert_catalog(router.clone(), path, std::slice::from_ref(&first.model_hash)).await;
+    }
+}
+
+#[tokio::test]
+async fn gemini_models_appear_in_every_catalog() {
+    // A native Gemini model must travel through the same catalog projection as
+    // OpenAI/Anthropic models; the provider type only differs at request time.
+    let (_directory, store) = fixtures::temp_store().await;
+    let mut input = model_input("gemini-3-pro-preview");
+    input.model_type = ModelType::Gemini;
+    input.base_url = "https://generativelanguage.googleapis.com".into();
+    input.openai_endpoint = String::new();
+    let gemini = store.create_model(&input).await.unwrap();
+    let router = catalog_router(store);
+
+    for path in CATALOG_PATHS {
+        assert_catalog(router.clone(), path, std::slice::from_ref(&gemini.model_hash)).await;
     }
 }

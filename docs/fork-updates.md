@@ -23,7 +23,7 @@
 在仓库根目录执行版本同步命令，例如：
 
 ```sh
-node .github/scripts/desktop-version.mjs set 1.0.2
+node .github/scripts/desktop-version.mjs set 1.0.3
 ```
 
 它只修改版本文件，不编译、不打标签、不提交、不推送。版本必须大于当前版本，格式为正式版 `MAJOR.MINOR.PATCH`，不使用 beta 或 GitHub prerelease。

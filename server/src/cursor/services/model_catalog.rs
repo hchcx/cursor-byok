@@ -8,8 +8,9 @@ use prost::Message;
 
 use crate::{
     cursor::{protocol::proto::agent::v1 as agent, transport::TransportRegistry},
-    model::{format_token_count, parse_token_count, ModelConfig},
+    model::{format_token_count, parse_token_count, ModelConfig, ModelType},
     plugin::PluginModelDescriptor,
+    provider::supported_thinking_efforts,
     Result,
 };
 
@@ -245,7 +246,7 @@ fn context_options(context_window_tokens: Option<u64>) -> Vec<(String, String)> 
 }
 
 pub async fn available_models(State(registry): State<TransportRegistry>) -> Result<Response<Body>> {
-    let models = registry.store().models().await?;
+    let models = registry.store().enabled_models().await?;
     let plugin_models = configured_plugin_models(&registry).await;
     tracing::info!(
         model_count = models.len(),
@@ -267,7 +268,7 @@ pub async fn available_models(State(registry): State<TransportRegistry>) -> Resu
 }
 
 pub async fn usable_models(State(registry): State<TransportRegistry>) -> Result<Response<Body>> {
-    let models = registry.store().models().await?;
+    let models = registry.store().enabled_models().await?;
     let plugin_models = configured_plugin_models(&registry).await;
     tracing::info!(
         model_count = models.len(),
@@ -288,7 +289,7 @@ pub async fn usable_models(State(registry): State<TransportRegistry>) -> Result<
 pub async fn default_model_for_cli(
     State(registry): State<TransportRegistry>,
 ) -> Result<Response<Body>> {
-    let models = registry.store().models().await?;
+    let models = registry.store().enabled_models().await?;
     let plugin_models = configured_plugin_models(&registry).await;
     Ok(local_response(
         agent::GetDefaultModelForCliResponse {
@@ -299,7 +300,7 @@ pub async fn default_model_for_cli(
 }
 
 pub async fn default_model(State(registry): State<TransportRegistry>) -> Result<Response<Body>> {
-    let models = registry.store().models().await?;
+    let models = registry.store().enabled_models().await?;
     let plugin_models = configured_plugin_models(&registry).await;
     Ok(local_response(
         default_model_response(&models, &plugin_models).encode_to_vec(),
@@ -309,7 +310,7 @@ pub async fn default_model(State(registry): State<TransportRegistry>) -> Result<
 pub async fn default_model_nudge(
     State(registry): State<TransportRegistry>,
 ) -> Result<Response<Body>> {
-    let models = registry.store().models().await?;
+    let models = registry.store().enabled_models().await?;
     let plugin_models = configured_plugin_models(&registry).await;
     Ok(local_response(
         default_model_nudge_response(&models, &plugin_models).encode_to_vec(),
@@ -385,13 +386,16 @@ fn local_response(body: Vec<u8>) -> Response<Body> {
 
 fn available_model(model: &ModelConfig) -> AvailableModel {
     let contexts = context_options(model.context_window_tokens);
+    let efforts = model_thinking_efforts(model);
+    let supports_fast = model.model_type != ModelType::Gemini;
     let tooltip = model_tooltip(model);
     let variants = model_variants(
         &model.model_hash,
         &model.display_name,
         &tooltip,
         &contexts,
-        true,
+        &efforts,
+        supports_fast,
     );
     let legacy_slugs = variants
         .iter()
@@ -403,9 +407,9 @@ fn available_model(model: &ModelConfig) -> AvailableModel {
         supports_agent: Some(true),
         degradation_status: Some(0),
         tooltip_data: Some(tooltip.clone()),
-        supports_thinking: Some(true),
+        supports_thinking: Some(!efforts.is_empty()),
         supports_images: Some(true),
-        supports_max_mode: Some(true),
+        supports_max_mode: Some(supports_fast),
         client_display_name: Some(model.display_name.clone()),
         server_model_name: Some(model.model_hash.clone()),
         supports_non_max_mode: Some(true),
@@ -415,7 +419,7 @@ fn available_model(model: &ModelConfig) -> AvailableModel {
         inputbox_short_model_name: Some(model.display_name.clone()),
         supports_sandboxing: Some(true),
         supports_cmd_k: Some(false),
-        parameter_definitions: model_parameters(&contexts, true),
+        parameter_definitions: model_parameters(&contexts, &efforts, supports_fast),
         variants,
         legacy_slugs,
         named_model_section_index: Some(1),
@@ -435,6 +439,13 @@ fn available_model(model: &ModelConfig) -> AvailableModel {
     }
 }
 
+fn model_thinking_efforts(model: &ModelConfig) -> Vec<(&'static str, &'static str)> {
+    match model.model_type {
+        ModelType::Gemini => supported_thinking_efforts(&model.model_id),
+        ModelType::OpenAi | ModelType::Anthropic => EFFORTS.into_iter().collect(),
+    }
+}
+
 /// 徽章回退标签:base_url 的主机名。入库时已校验为带主机的 HTTP(S) URL,
 /// 解析失败仅是理论分支,此时原样返回 base_url。
 fn provider_host(base_url: &str) -> String {
@@ -446,7 +457,8 @@ fn provider_host(base_url: &str) -> String {
 
 fn model_parameters(
     contexts: &[(String, String)],
-    thinking: bool,
+    efforts: &[(&str, &str)],
+    include_fast: bool,
 ) -> Vec<ModelParameterDefinition> {
     let mut parameters = vec![ModelParameterDefinition {
         id: "context".into(),
@@ -466,7 +478,7 @@ fn model_parameters(
         }),
         is_cycleable_by_hotkey: Some(false),
     }];
-    if thinking {
+    if !efforts.is_empty() {
         parameters.push(ModelParameterDefinition {
             id: "reasoning".into(),
             name: "Effort".into(),
@@ -474,11 +486,11 @@ fn model_parameters(
             parameter_type: Some(ModelParameterType {
                 boolean_parameter: None,
                 enum_parameter: Some(EnumParameter {
-                    values: EFFORTS
-                        .into_iter()
+                    values: efforts
+                        .iter()
                         .map(|(value, display_name)| EnumParameterValue {
-                            value: value.into(),
-                            display_name: Some(display_name.into()),
+                            value: (*value).into(),
+                            display_name: Some((*display_name).into()),
                         })
                         .collect(),
                 }),
@@ -486,29 +498,31 @@ fn model_parameters(
             is_cycleable_by_hotkey: Some(true),
         });
     }
-    parameters.push(ModelParameterDefinition {
-        id: "fast".into(),
-        name: "Fast".into(),
-        markdown_tooltip: Some("Significantly faster but consumes more usage".into()),
-        parameter_type: Some(ModelParameterType {
-            boolean_parameter: Some(BooleanParameter {
-                values: vec![
-                    BooleanParameterValue {
-                        value: "false".into(),
-                        display_name: None,
-                        increases_model_cost: None,
-                    },
-                    BooleanParameterValue {
-                        value: "true".into(),
-                        display_name: Some("Fast".into()),
-                        increases_model_cost: Some(true),
-                    },
-                ],
+    if include_fast {
+        parameters.push(ModelParameterDefinition {
+            id: "fast".into(),
+            name: "Fast".into(),
+            markdown_tooltip: Some("Significantly faster but consumes more usage".into()),
+            parameter_type: Some(ModelParameterType {
+                boolean_parameter: Some(BooleanParameter {
+                    values: vec![
+                        BooleanParameterValue {
+                            value: "false".into(),
+                            display_name: None,
+                            increases_model_cost: None,
+                        },
+                        BooleanParameterValue {
+                            value: "true".into(),
+                            display_name: Some("Fast".into()),
+                            increases_model_cost: Some(true),
+                        },
+                    ],
+                }),
+                enum_parameter: None,
             }),
-            enum_parameter: None,
-        }),
-        is_cycleable_by_hotkey: Some(false),
-    });
+            is_cycleable_by_hotkey: Some(false),
+        });
+    }
     parameters
 }
 
@@ -517,24 +531,24 @@ fn model_variants(
     display_name: &str,
     tooltip: &TooltipData,
     contexts: &[(String, String)],
-    thinking: bool,
+    efforts: &[(&str, &str)],
+    include_fast: bool,
 ) -> Vec<ModelVariant> {
-    // 非思考模型没有 Effort 轴,变体网格只剩 Context × Fast。
-    let efforts: &[Option<(&str, &str)>] = if thinking {
-        &[
-            Some(EFFORTS[0]),
-            Some(EFFORTS[1]),
-            Some(EFFORTS[2]),
-            Some(EFFORTS[3]),
-            Some(EFFORTS[4]),
-        ]
+    // 非思考模型没有 Effort 轴,不支持 Fast 的模型只生成标准变体。
+    let effort_options: Vec<Option<(&str, &str)>> = if efforts.is_empty() {
+        vec![None]
     } else {
-        &[None]
+        efforts.iter().copied().map(Some).collect()
     };
-    let mut variants = Vec::with_capacity(contexts.len() * efforts.len() * 2);
+    let fast_options = if include_fast {
+        vec![false, true]
+    } else {
+        vec![false]
+    };
+    let mut variants = Vec::with_capacity(contexts.len() * effort_options.len() * fast_options.len());
     for (context, context_name) in contexts {
-        for effort in efforts {
-            for fast in [false, true] {
+        for effort in &effort_options {
+            for fast in fast_options.iter().copied() {
                 variants.push(model_variant(
                     name,
                     display_name,
@@ -543,6 +557,7 @@ fn model_variants(
                     context_name,
                     *effort,
                     fast,
+                    include_fast,
                 ));
             }
         }
@@ -558,6 +573,7 @@ fn model_variant(
     context_name: &str,
     effort: Option<(&str, &str)>,
     fast: bool,
+    include_fast: bool,
 ) -> ModelVariant {
     let mut suffix = Vec::with_capacity(3);
     if context != DEFAULT_CONTEXT {
@@ -566,7 +582,7 @@ fn model_variant(
     if let Some((_, effort_name)) = effort {
         suffix.push(effort_name);
     }
-    if fast {
+    if include_fast && fast {
         suffix.push("Fast");
     }
     let suffix = suffix.join(" ");
@@ -589,10 +605,12 @@ fn model_variant(
             value: effort.into(),
         });
     }
-    parameter_values.push(ModelParameterValue {
-        id: "fast".into(),
-        value: fast.to_string(),
-    });
+    if include_fast {
+        parameter_values.push(ModelParameterValue {
+            id: "fast".into(),
+            value: fast.to_string(),
+        });
+    }
     ModelVariant {
         parameter_values,
         display_name: display_name.clone(),
@@ -601,18 +619,22 @@ fn model_variant(
         is_default_non_max_config: is_default.then_some(true),
         tooltip_data: Some(tooltip.clone()),
         display_name_outside_picker: Some(display_name),
-        variant_string_representation: Some(match effort {
-            Some((effort, _)) => {
+        variant_string_representation: Some(match (effort, include_fast) {
+            (Some((effort, _)), true) => {
                 format!("{name}[context={context},reasoning={effort},fast={fast}]")
             }
-            None => format!("{name}[context={context},fast={fast}]"),
+            (Some((effort, _)), false) => {
+                format!("{name}[context={context},reasoning={effort}]")
+            }
+            (None, true) => format!("{name}[context={context},fast={fast}]"),
+            (None, false) => format!("{name}[context={context}]"),
         }),
         legacy_slug: Some(format!(
             "{name}-{context}{}{}",
             effort
                 .map(|(effort, _)| format!("-{effort}"))
                 .unwrap_or_default(),
-            if fast { "-fast" } else { "" }
+            if include_fast && fast { "-fast" } else { "" }
         )),
     }
 }
@@ -629,7 +651,15 @@ fn available_plugin_model(model: &PluginModelDescriptor) -> AvailableModel {
     };
     // Effort 与上下文档位由宿主统一提供,与内置模型一致;插件不再声明这两项。
     let contexts = context_options(None);
-    let variants = model_variants(&model.id, &model.display_name, &tooltip, &contexts, true);
+    let efforts = EFFORTS;
+    let variants = model_variants(
+        &model.id,
+        &model.display_name,
+        &tooltip,
+        &contexts,
+        &efforts,
+        true,
+    );
     let legacy_slugs = variants
         .iter()
         .filter_map(|variant| variant.legacy_slug.clone())
@@ -652,7 +682,7 @@ fn available_plugin_model(model: &PluginModelDescriptor) -> AvailableModel {
         inputbox_short_model_name: Some(model.display_name.clone()),
         supports_sandboxing: Some(true),
         supports_cmd_k: Some(false),
-        parameter_definitions: model_parameters(&contexts, true),
+        parameter_definitions: model_parameters(&contexts, &efforts, true),
         variants,
         legacy_slugs,
         named_model_section_index: Some(1),
@@ -703,7 +733,7 @@ fn usable_model(model: &ModelConfig) -> agent::ModelDetails {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ModelType, OPENAI_CHAT_ENDPOINT};
+    use crate::model::{BackupApiKeys, ModelType, OPENAI_CHAT_ENDPOINT};
 
     fn model() -> ModelConfig {
         ModelConfig {
@@ -715,6 +745,12 @@ mod tests {
             base_url: "https://provider.example/v1/chat/completions".into(),
             use_full_url: true,
             api_key: "provider-secret".into(),
+            backup_api_keys: BackupApiKeys::default(),
+            max_concurrency_per_key: 0,
+            enabled: true,
+            auto_disable: false,
+            disabled_reason: None,
+            disabled_at_ms: None,
             tooltip_data: "Local Model".into(),
             model_id: "upstream-model".into(),
             reasoning_effort: None,
@@ -733,6 +769,28 @@ mod tests {
             created_at_ms: 0,
             updated_at_ms: 0,
         }
+    }
+
+    #[test]
+    fn gemini_catalog_uses_only_supported_efforts() {
+        let mut model = model();
+        model.model_type = ModelType::Gemini;
+        model.model_id = "gemini-3-pro-preview".into();
+        assert_eq!(
+            model_thinking_efforts(&model),
+            vec![("low", "Low"), ("high", "High")]
+        );
+
+        model.model_id = "gemini-4-neon".into();
+        assert_eq!(
+            model_thinking_efforts(&model),
+            vec![
+                ("low", "Low"),
+                ("medium", "Medium"),
+                ("high", "High"),
+                ("xhigh", "Extra High"),
+            ]
+        );
     }
 
     #[test]

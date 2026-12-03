@@ -12,11 +12,12 @@ use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
 use serde_json::Value;
 use tokio_stream::wrappers::ReceiverStream;
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     model::{ModelConfig, NewLlmCall, Usage},
     network::NetworkClients,
-    provider::{custom_headers, CallRecorder, FinishReason},
+    provider::{custom_headers, retry_after, CallRecorder, FinishReason, KeyLease, ModelKeyPool},
     store::Store,
     Error, Result,
 };
@@ -27,6 +28,7 @@ use super::protocol::Protocol;
 pub struct NativeForwarder {
     store: Store,
     clients: NetworkClients,
+    key_pool: ModelKeyPool,
     request_timeout: Duration,
     stream_idle_timeout: Duration,
 }
@@ -35,12 +37,14 @@ impl NativeForwarder {
     pub fn new(
         store: Store,
         clients: NetworkClients,
+        key_pool: ModelKeyPool,
         request_timeout: Duration,
         stream_idle_timeout: Duration,
     ) -> Self {
         Self {
             store,
             clients,
+            key_pool,
             request_timeout,
             stream_idle_timeout,
         }
@@ -55,6 +59,15 @@ impl NativeForwarder {
     ) -> Result<Response> {
         let call_id = format!("external-api:{}", uuid::Uuid::new_v4());
         let request_url = model.request_url()?;
+        // Native HTTP calls do not carry a stable conversation identity.
+        let cancellation = CancellationToken::new();
+        let lease = tokio::time::timeout(
+            self.request_timeout,
+            self.key_pool.acquire(model, None, &cancellation),
+        )
+        .await
+        .map_err(|_| Error::Provider("timed out waiting for a model API key slot".into()))??
+        .ok_or_else(|| Error::Provider("native request cancelled before sending".into()))?;
         let new_call = NewLlmCall {
             call_id: call_id.clone(),
             run_id: call_id.clone(),
@@ -110,7 +123,7 @@ impl NativeForwarder {
             Protocol::Messages => {
                 upstream_headers.insert(
                     "x-api-key",
-                    model.api_key.parse().map_err(|error| {
+                    lease.api_key().parse().map_err(|error| {
                         Error::Config(format!("invalid API key header: {error}"))
                     })?,
                 );
@@ -121,7 +134,7 @@ impl NativeForwarder {
             Protocol::Chat | Protocol::Responses => {
                 upstream_headers.insert(
                     header::AUTHORIZATION,
-                    format!("Bearer {}", model.api_key)
+                    format!("Bearer {}", lease.api_key())
                         .parse()
                         .map_err(|error| {
                             Error::Config(format!("invalid API key header: {error}"))
@@ -161,9 +174,12 @@ impl NativeForwarder {
         let status = response.status();
         recorder.response_headers(status.as_u16()).await?;
         let headers = response.headers().clone();
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            lease.rate_limited(retry_after(&headers));
+        }
         let stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
         if stream && status.is_success() {
-            Ok(self.stream_response(protocol, response, recorder, status, &headers))
+            Ok(self.stream_response(protocol, response, recorder, status, &headers, lease))
         } else {
             let bytes = match response.bytes().await {
                 Ok(bytes) => bytes,
@@ -181,7 +197,7 @@ impl NativeForwarder {
                         recorder.usage(usage).await?;
                     }
                     if let Some(message) = summary.failure {
-                        recorder.failed(&Error::Provider(message)).await?;
+                        recorder.failed(&Error::Provider(lease.redact(message))).await?;
                     } else {
                         recorder
                             .completed(summary.finish.unwrap_or(FinishReason::Stop))
@@ -206,9 +222,12 @@ impl NativeForwarder {
         recorder: CallRecorder,
         status: StatusCode,
         headers: &HeaderMap,
+        lease: KeyLease,
     ) -> Response {
         let idle_timeout = self.stream_idle_timeout;
         let output = try_stream! {
+            // The response body owns the slot until EOF or client disconnect.
+            let lease = lease;
             let _cancel = recorder.cancel_on_drop();
             let (sender, receiver) = tokio::sync::mpsc::channel::<Bytes>(8);
             let observer = tokio::spawn(observe_events(protocol, receiver));
@@ -237,7 +256,7 @@ impl NativeForwarder {
             if let Ok(summary) = observer.await {
                 if let Some(usage) = summary.usage { recorder.usage(usage).await?; }
                 if let Some(message) = summary.failure {
-                    recorder.failed(&Error::Provider(message)).await?;
+                    recorder.failed(&Error::Provider(lease.redact(message))).await?;
                 } else {
                     recorder.completed(summary.finish.unwrap_or(FinishReason::Stop)).await?;
                 }

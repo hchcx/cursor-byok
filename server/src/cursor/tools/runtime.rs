@@ -8,6 +8,7 @@ use std::{
 };
 
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
 use crate::{cursor::protocol::proto::agent::v1 as pb, model::ToolCall, Error, Result};
 
@@ -20,6 +21,20 @@ pub struct CursorToolRuntime {
     interactions: Arc<Mutex<HashMap<u32, PendingInteraction>>>,
     completed: Arc<Mutex<HashMap<u32, String>>>,
     interrupted: Arc<Mutex<HashSet<u32>>>,
+    local_tasks: Arc<Mutex<LocalTasks>>,
+}
+
+#[derive(Default)]
+struct LocalTasks {
+    closed: bool,
+    // An empty token is a completed reservation for this round. Keep it until
+    // the next user message so a replay cannot launch another provider call.
+    slots: HashMap<(usize, String), LocalTaskSlot>,
+}
+
+struct LocalTaskSlot {
+    id: u32,
+    cancellation: Option<CancellationToken>,
 }
 
 pub(crate) struct PendingExec {
@@ -43,6 +58,8 @@ pub struct ExecContext {
     pub conversation_id: String,
     pub root_conversation_id: String,
     pub default_subagent_model: String,
+    /// Present only when the current Multitask run may execute local Tasks.
+    pub local_task_run_id: Option<String>,
     pub subagent_model: Option<SubagentModel>,
     pub allow_subagents: bool,
     pub subagents_disabled: bool,
@@ -126,6 +143,70 @@ impl CursorToolRuntime {
             interactions: Arc::new(Mutex::new(HashMap::new())),
             completed: Arc::new(Mutex::new(HashMap::new())),
             interrupted: self.interrupted.clone(),
+            local_tasks: Arc::new(Mutex::new(LocalTasks::default())),
+        }
+    }
+
+    pub(crate) async fn reserve_local_task(
+        &self,
+        call_id: &str,
+        message_index: usize,
+    ) -> Result<Option<(u32, CancellationToken)>> {
+        let mut tasks = self.local_tasks.lock().await;
+        if tasks.closed {
+            return Err(Error::Protocol("local Task owner has already ended".into()));
+        }
+        let key = (message_index, call_id.to_owned());
+        if tasks.slots.contains_key(&key) {
+            return Ok(None);
+        }
+        let id = self.next_id()?;
+        let cancellation = CancellationToken::new();
+        tasks.slots.insert(
+            key,
+            LocalTaskSlot {
+                id,
+                cancellation: Some(cancellation.clone()),
+            },
+        );
+        Ok(Some((id, cancellation)))
+    }
+
+    /// Settles one reservation. A removed reservation belonged to a turn that
+    /// no longer owns the result. In that case it must not be sent upstream.
+    pub(crate) async fn finish_local_task(
+        &self,
+        call_id: &str,
+        message_index: usize,
+        id: u32,
+    ) -> Option<bool> {
+        let mut tasks = self.local_tasks.lock().await;
+        let slot = tasks.slots.get_mut(&(message_index, call_id.to_owned()))?;
+        if slot.id != id {
+            return None;
+        }
+        Some(slot.cancellation.take()?.is_cancelled())
+    }
+
+    /// A targeted cancel still sends a terminal result to the waiting round.
+    pub(crate) async fn cancel_local_task(&self, call_id: &str) -> bool {
+        let tasks = self.local_tasks.lock().await;
+        let cancellation = tasks.slots.iter().find_map(|((_, key), slot)| {
+            (key.as_str() == call_id).then_some(slot.cancellation.as_ref()).flatten()
+        });
+        if let Some(cancellation) = cancellation {
+            cancellation.cancel();
+        }
+        cancellation.is_some()
+    }
+
+    async fn abandon_local_tasks(&self, close: bool) {
+        let mut tasks = self.local_tasks.lock().await;
+        tasks.closed |= close;
+        for (_, slot) in tasks.slots.drain() {
+            if let Some(cancellation) = slot.cancellation {
+                cancellation.cancel();
+            }
         }
     }
 
@@ -277,6 +358,7 @@ impl CursorToolRuntime {
     }
 
     pub async fn drain_running(&self) -> Vec<u32> {
+        self.abandon_local_tasks(true).await;
         let mut entries = self.execs.lock().await;
         let mut ids = entries.drain().map(|(id, _)| id).collect::<Vec<_>>();
         ids.sort_unstable();
@@ -287,6 +369,7 @@ impl CursorToolRuntime {
     }
 
     pub async fn interrupt_for_run_replacement(&self) -> Vec<u32> {
+        self.abandon_local_tasks(true).await;
         let mut execs = self.execs.lock().await;
         let mut abort_ids = execs.keys().copied().collect::<Vec<_>>();
         let mut interrupted_ids = abort_ids.clone();
@@ -305,6 +388,7 @@ impl CursorToolRuntime {
     }
 
     pub async fn interrupt_for_message(&self) -> Vec<u32> {
+        self.abandon_local_tasks(false).await;
         let (abort_ids, interrupted_ids) = {
             let mut entries = self.execs.lock().await;
             let mut abort_ids = Vec::new();
@@ -364,4 +448,39 @@ pub(crate) fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn local_task_replay_is_suppressed_and_targeted_cancel_settles_once() {
+        let runtime = CursorToolRuntime::default();
+        let (id, token) = runtime.reserve_local_task("call", 1).await.unwrap().unwrap();
+        assert!(runtime.reserve_local_task("call", 1).await.unwrap().is_none());
+        assert!(runtime.cancel_local_task("call").await);
+        assert!(token.is_cancelled());
+        assert_eq!(runtime.finish_local_task("call", 1, id).await, Some(true));
+        assert_eq!(runtime.finish_local_task("call", 1, id).await, None);
+        assert!(runtime.reserve_local_task("call", 1).await.unwrap().is_none());
+        assert!(runtime.reserve_local_task("call", 2).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn abandoning_a_local_turn_drops_results_and_never_emits_a_native_abort() {
+        let runtime = CursorToolRuntime::default();
+        let (old_id, old) = runtime.reserve_local_task("call", 1).await.unwrap().unwrap();
+        assert!(runtime.interrupt_for_message().await.is_empty());
+        assert!(old.is_cancelled());
+        let (new_id, new) = runtime.reserve_local_task("call", 1).await.unwrap().unwrap();
+        assert_ne!(new_id, old_id);
+        assert_eq!(runtime.finish_local_task("call", 1, old_id).await, None);
+        assert!(!new.is_cancelled());
+        assert!(runtime.drain_running().await.is_empty());
+        assert!(new.is_cancelled());
+        assert_eq!(runtime.finish_local_task("call", 1, new_id).await, None);
+        assert!(runtime.reserve_local_task("another", 2).await.is_err());
+        assert!(runtime.next_run().reserve_local_task("call", 1).await.unwrap().is_some());
+    }
 }

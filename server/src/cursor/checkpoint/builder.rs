@@ -81,6 +81,68 @@ impl CheckpointBuilder {
         self.turn_user = turn_user;
     }
 
+    /// Applies a terminal background task notification to the subagent run
+    /// state persisted in the checkpoint. The Task card keeps its
+    /// `Backgrounded` status until the client reports the task finished.
+    fn record_task_completion(&mut self, action: &pb::BackgroundTaskCompletionAction) {
+        for completion in &action.completions {
+            if completion.reason != pb::BackgroundTaskCompletionReason::TaskFinished as i32 {
+                continue;
+            }
+            let Ok(kind) = pb::BackgroundTaskKind::try_from(completion.kind) else {
+                continue;
+            };
+            if kind != pb::BackgroundTaskKind::Subagent {
+                continue;
+            }
+            let Ok(status) = pb::BackgroundTaskStatus::try_from(completion.status) else {
+                continue;
+            };
+            let status = match status {
+                pb::BackgroundTaskStatus::Success => pb::SubagentRunStatus::Success,
+                pb::BackgroundTaskStatus::Error => pb::SubagentRunStatus::Error,
+                pb::BackgroundTaskStatus::Aborted => pb::SubagentRunStatus::Aborted,
+                pb::BackgroundTaskStatus::Unspecified => continue,
+            };
+            let Some(state) = completion
+                .tool_call_id
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .and_then(|id| self.base.subagent_runs_by_parent_tool_call_id.get_mut(id))
+            else {
+                continue;
+            };
+            if completion.task_id.is_empty()
+                || completion.title.is_empty()
+                || !completion
+                    .subagent_id
+                    .as_ref()
+                    .is_some_and(|id| !id.is_empty())
+                || state.subagent_id != completion.subagent_id
+                || state.completed_timestamp_ms.is_some()
+            {
+                continue;
+            }
+            state.status = status as i32;
+            if let Some(detail) = completion
+                .detail
+                .as_deref()
+                .filter(|detail| !detail.is_empty())
+            {
+                state.detail = Some(detail.to_string());
+            }
+            if let Some(output_path) = completion
+                .output_path
+                .as_deref()
+                .filter(|path| !path.is_empty())
+            {
+                state.output_path = Some(output_path.to_string());
+            }
+            state.completed_timestamp_ms = Some(crate::cursor::tools::runtime::now_ms());
+            state.completion_reason = Some(pb::BackgroundTaskCompletionReason::TaskFinished as i32);
+        }
+    }
+
     pub(crate) fn record_context_tokens(&mut self, used_tokens: Option<u64>) {
         let previous = self
             .base
@@ -158,6 +220,15 @@ impl CheckpointBuilder {
         presentation: &PendingSteps,
     ) -> Result<pb::ConversationStateStructure> {
         self.record_background_subagents(presentation);
+        for message in messages
+            .iter()
+            .filter(|message| !message.background_completions.is_empty())
+        {
+            let action = pb::BackgroundTaskCompletionAction::decode(
+                message.background_completions.as_slice(),
+            )?;
+            self.record_task_completion(&action);
+        }
         let root_ids = self.project_roots(messages).await?;
         let turn_ids = self.project_turns(mode, presentation).await?;
         let (todo_ids, plan_id) = self.build_derived_state(messages).await?;
@@ -242,21 +313,28 @@ impl CheckpointBuilder {
                     cloud_requested_environment_build_id: None,
                     machine: args.machine.clone(),
                 });
-            self.base.subagent_runs_by_parent_tool_call_id.insert(
-                tool_call_id.clone(),
-                pb::SubagentRunState {
-                    parent_tool_call_id: tool_call_id.clone(),
-                    subagent_id: Some(agent_id.clone()),
-                    environment: args.environment,
-                    status: pb::SubagentRunStatus::Backgrounded as i32,
-                    title: Some(args.description.clone()),
-                    detail: success.result_suffix.clone(),
-                    transcript_path: success.transcript_path.clone(),
-                    output_path: None,
-                    completed_timestamp_ms: None,
-                    completion_reason: None,
-                },
-            );
+            let backgrounded = pb::SubagentRunState {
+                parent_tool_call_id: tool_call_id.clone(),
+                subagent_id: Some(agent_id.clone()),
+                environment: args.environment,
+                status: pb::SubagentRunStatus::Backgrounded as i32,
+                title: Some(args.description.clone()),
+                detail: success.result_suffix.clone(),
+                transcript_path: success.transcript_path.clone(),
+                output_path: None,
+                completed_timestamp_ms: None,
+                completion_reason: None,
+            };
+            let state = self
+                .base
+                .subagent_runs_by_parent_tool_call_id
+                .entry(tool_call_id.clone())
+                .or_insert_with(|| backgrounded.clone());
+            if state.subagent_id != backgrounded.subagent_id
+                || state.completed_timestamp_ms.is_none()
+            {
+                *state = backgrounded;
+            }
         }
     }
 

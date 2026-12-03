@@ -74,7 +74,7 @@ export function LegacyModelImport({ children }: { children: (control: LegacyMode
           {preview.models.map((model) => <div className={styles.model} key={model.model_hash}>
             <div>
               <strong>{model.display_name}</strong>
-              <small>{model.model_id} · {model.type === "openai" ? "OpenAI" : "Anthropic"}</small>
+              <small>{model.model_id} · {model.type === "openai" ? "OpenAI" : model.type === "gemini" ? "Gemini" : "Anthropic"}</small>
             </div>
             <span className={model.existing ? styles.existing : styles.new}>
               {model.existing ? t("已存在，跳过") : t("新增")}

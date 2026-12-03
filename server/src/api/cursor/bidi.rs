@@ -160,22 +160,26 @@ pub fn decode(request: &ai::BidiAppendRequest) -> Result<DecodedAppend> {
         .map(|id| id.request_id.as_str())
         .filter(|id| !id.is_empty())
         .ok_or_else(|| Error::Protocol("BidiAppend request_id is required".into()))?;
-    if !request.data_binary.is_empty() {
-        return Err(Error::Protocol(
-            "BidiAppend data_binary is not part of the captured protocol".into(),
-        ));
-    }
-    if request.data.is_empty() {
+    // Cursor 3.32.24 sends the AgentClientMessage either as hex in `data`
+    // (3.20.x behavior) or as raw bytes in `data_binary` when the
+    // `bidi_append_binary_encoding_disabled` kill switch is off. Both carry the
+    // same unframed protobuf payload, so accept whichever field is present.
+    let hex_payload;
+    let payload: &[u8] = if !request.data_binary.is_empty() {
+        &request.data_binary
+    } else if !request.data.is_empty() {
+        hex_payload = hex::decode(&request.data)
+            .map_err(|error| Error::Protocol(format!("invalid BidiAppend hex: {error}")))?;
+        &hex_payload
+    } else {
         return Err(Error::Protocol(
             "BidiAppend contains no AgentClientMessage".into(),
         ));
-    }
-    let payload = hex::decode(&request.data)
-        .map_err(|error| Error::Protocol(format!("invalid BidiAppend hex: {error}")))?;
+    };
     Ok(DecodedAppend {
         request_id: request_id.into(),
         seqno: request.append_seqno,
-        message: agent::AgentClientMessage::decode(payload.as_slice())?,
+        message: agent::AgentClientMessage::decode(payload)?,
     })
 }
 
@@ -208,4 +212,100 @@ pub async fn append(
         })
         .await?;
     Ok(ai::BidiAppendResponse {})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(data: &str, data_binary: Vec<u8>) -> ai::BidiAppendRequest {
+        ai::BidiAppendRequest {
+            data: data.into(),
+            request_id: Some(ai::BidiRequestId {
+                request_id: "request-1".into(),
+            }),
+            append_seqno: 7,
+            data_binary,
+        }
+    }
+
+    fn heartbeat() -> agent::AgentClientMessage {
+        agent::AgentClientMessage {
+            message: Some(agent::agent_client_message::Message::ClientHeartbeat(
+                agent::ClientHeartbeat {},
+            )),
+        }
+    }
+
+    #[test]
+    fn decodes_hex_data_appends() {
+        let payload = hex::encode(heartbeat().encode_to_vec());
+        let decoded = decode(&request(&payload, Vec::new())).expect("hex append");
+        assert_eq!(decoded.request_id, "request-1");
+        assert_eq!(decoded.seqno, 7);
+        assert!(matches!(
+            decoded.message.message,
+            Some(agent::agent_client_message::Message::ClientHeartbeat(_))
+        ));
+    }
+
+    #[test]
+    fn decodes_binary_data_appends() {
+        let decoded = decode(&request("", heartbeat().encode_to_vec())).expect("binary append");
+        assert_eq!(decoded.request_id, "request-1");
+        assert_eq!(decoded.seqno, 7);
+        assert!(matches!(
+            decoded.message.message,
+            Some(agent::agent_client_message::Message::ClientHeartbeat(_))
+        ));
+    }
+
+    /// Cursor 3.32.24 sends the unframed `AgentClientMessage` in the binary
+    /// `BidiAppendRequest.data_binary` (tag 4). Its RunRequest still reads the
+    /// requested model at tag 9, the conversation id at tag 5, and the
+    /// background-completion action at tag 12 with a `request_context` at tag 3.
+    #[test]
+    fn decodes_binary_run_request_from_cursor_3_32_24() {
+        let run = agent::AgentRunRequest {
+            conversation_state: Some(agent::ConversationStateStructure {
+                root_prompt_messages_json: vec![b"{\"role\":\"user\"}".to_vec()],
+                turns: vec![b"{}".to_vec()],
+                ..Default::default()
+            }),
+            action: Some(agent::ConversationAction {
+                action: Some(
+                    agent::conversation_action::Action::BackgroundTaskCompletionAction(
+                        agent::BackgroundTaskCompletionAction {
+                            completions: Vec::new(),
+                            request_context: Some(agent::RequestContext::default()),
+                        },
+                    ),
+                ),
+                ..Default::default()
+            }),
+            requested_model: Some(agent::RequestedModel {
+                model_id: "local-model".into(),
+                ..Default::default()
+            }),
+            conversation_id: Some("conversation-1".into()),
+            ..Default::default()
+        };
+        let message = agent::AgentClientMessage {
+            message: Some(agent::agent_client_message::Message::RunRequest(run)),
+        };
+
+        let decoded = decode(&request("", message.encode_to_vec())).expect("binary run request");
+
+        assert_eq!(decoded.model_id(), Some("local-model"));
+        assert_eq!(decoded.conversation_id(), Some("conversation-1"));
+        assert!(decoded.is_background_task_completion());
+    }
+
+    #[test]
+    fn rejects_appends_without_a_payload() {
+        let error = decode(&request("", Vec::new())).err().expect("empty append is rejected");
+        assert!(error
+            .to_string()
+            .contains("BidiAppend contains no AgentClientMessage"));
+    }
 }

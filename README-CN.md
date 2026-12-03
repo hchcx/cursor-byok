@@ -1,5 +1,3 @@
-## 👋 受够了Cursor的性能？ ✨ **同作者新作** → [Baocode](https://github.com/baocode-dev/baocode) —— 为 Claude Code 打造的精致的桌面 GUI，超小尺寸，超低占用
-
 <div align="center">
 
 # cursor-byok
@@ -31,13 +29,23 @@ cursor-byok 是一个开源的本地模型网关。它在你的设备上运行�
 ## 主要功能
 
 - **自定义模型通道**：配置自己的 API 地址、凭据和模型 ID。
-- **多种 API 协议**：支持 OpenAI Responses API、OpenAI Chat Completions API 和 Anthropic Messages API 兼容服务。
+- **多种 API 协议**：支持 OpenAI Responses API、OpenAI Chat Completions API、Anthropic Messages API 兼容服务和 Gemini 原生协议。
 - **模型管理**：添加、复制、编辑、排序模型配置，并批量测试连接。
+- **插件账号与模型目录**：通过内置插件接入账号，同步账号实际可调用的模型。
+- **备用密钥与并发**：每个模型可配置备用 API Key 和每密钥并发上限；备用密钥用于密钥被拒绝或限流时的重试。
 - **连接性能测试**：查看首字延迟、生成速度、总耗时和原始服务商响应。
-- **Agent 工作流**：继续使用工具调用、Skills、MCP 和多轮对话。
+- **Agent 工作流**：继续使用工具调用、Skills、MCP、多轮对话和后台任务。
 - **会话指标**：查看 Token 用量、缓存命中率、对话轮次和估算价值。
 - **TAB 补全服务**：在公益服务、官方直连和自定义服务之间选择连接方式。
 - **跨平台运行**：支持 macOS、Windows 和 Linux。
+
+## 1.0.3 更新说明
+
+- **按账号合并模型目录**：同步模型时逐个查询已配置账号并合并结果。只有付费账号可用的模型也会列出，调用时只会选择确实报告该模型的可用账号。
+- **插件模型管理**：模型弹窗在保存成功后才关闭，失败时在弹窗内显示原因，不再静默失败。
+- **后台任务结果回收**：完成通知没带模型时复用会话最近使用的模型；纯进度通知不再让父轮次失败；收尾时迟到的结果由下一轮消费；Task 卡片会写入成功、错误或取消终态。
+- **请求诊断**：调用记录页可选择开启本地请求元数据采集，并对比两次已记录请求的结构。不保存正文、密钥和完整地址。
+- **模型启停**：模型可以单独启用或停用，停用原因显示在列表中。
 
 ## 快速开始
 
@@ -66,6 +74,7 @@ cursor-byok 是一个开源的本地模型网关。它在你的设备上运行�
 | --- | --- | --- |
 | Claude 系列 | **Anthropic** | Messages API |
 | GPT / OpenAI 系列 | **OpenAI** | **Responses API** |
+| Gemini 系列 | **Gemini** | Gemini `streamGenerateContent` |
 | 其他模型 | **OpenAI** | **Chat Completions API** |
 
 GPT 系列建议使用 **Responses API**。如果使用 Chat Completions，可能无法保留提示词缓存，导致速度变慢和费用增加。
@@ -81,6 +90,8 @@ GPT 系列建议使用 **Responses API**。如果使用 Chat Completions，可�
 - **备注**：显示在 Cursor 的模型说明中。
 
 还可以根据模型能力设置上下文窗口 Token、最大输出 Token、推理或思考强度、自定义 Headers，以及 OpenAI 或 Anthropic 的额外参数。自定义 Headers 和额外参数必须是 JSON 对象，只应填写服务商明确支持的字段。
+
+模型还可以配置备用 API Key 和每密钥并发上限。主密钥被拒绝或限流时，重试会轮到备用密钥。备用密钥只在重试链路内生效，数量有限时仍可能返回错误。
 
 保存配置后运行 **测试**，确认地址、协议、API Key、模型标识和流式响应都正常，再在 Cursor 中使用该模型。
 
@@ -214,7 +225,7 @@ make build-docker    # 构建 Docker 镜像
 - [中文使用指南](https://docs.leokun.cn/zh/docs)
 - [GitHub Issues](https://github.com/leookun/cursor-byok/issues)
 - [Telegram 社区](https://t.me/cursor_byok)
-- QQ 群：`1095916242`、`1094411438`、`1095918002`、`1094419321`
+- QQ 群：`1087822011`
 
 提交问题时，请附上操作系统、cursor-byok 版本、模型类型、请求协议、已脱敏的服务地址、错误信息和复现步骤。请勿公开 API Key 或其他凭据。
 

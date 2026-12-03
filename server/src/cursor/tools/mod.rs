@@ -9,6 +9,7 @@ use tokio::sync::Mutex;
 pub mod codec;
 pub(crate) mod compat;
 pub(crate) mod edit;
+pub(crate) mod local_task;
 pub(crate) mod registry;
 pub mod runtime;
 mod schedule;
@@ -35,6 +36,7 @@ pub struct ToolDispatcher {
     search: WebSearch,
     fetch: WebFetch,
     store: Option<Store>,
+    local_tasks: Option<local_task::LocalTaskScheduler>,
     edit_schedule: Arc<Mutex<EditSchedule>>,
 }
 
@@ -64,6 +66,7 @@ impl ToolDispatcher {
             search: WebSearch::built_in(),
             fetch: WebFetch::built_in(),
             store: None,
+            local_tasks: None,
             edit_schedule: Arc::new(Mutex::new(EditSchedule::default())),
         }
     }
@@ -80,8 +83,14 @@ impl ToolDispatcher {
             search: WebSearch::managed(store.clone()),
             fetch: WebFetch::managed(store.clone(), web_cache),
             store: Some(store),
+            local_tasks: None,
             edit_schedule: Arc::new(Mutex::new(EditSchedule::default())),
         }
+    }
+
+    pub(crate) fn with_local_tasks(mut self, scheduler: Option<local_task::LocalTaskScheduler>) -> Self {
+        self.local_tasks = scheduler;
+        self
     }
 
     pub async fn start_batch(
@@ -196,16 +205,35 @@ impl ToolDispatcher {
         } else {
             Vec::new()
         };
-        let started = tool_call_dispatch::start(
-            &self.runtime,
-            &self.results,
-            &call,
-            message_index,
-            dynamic_mcp,
-            context,
-            self.store.as_ref(),
-        )
-        .await?;
+        let started = if !dynamic_mcp.contains_key(&call.name)
+            && !context.task_disabled(&call)
+            && tool_call_dispatch::is_local_task(&call)
+        {
+            let Some(started) = tool_call_dispatch::start_local_task(
+                &self.runtime,
+                &self.results,
+                self.local_tasks.as_ref(),
+                &call,
+                context,
+                message_index,
+            )
+            .await?
+            else {
+                return Ok(DispatchedTool { messages: Vec::new(), completion: None });
+            };
+            started
+        } else {
+            tool_call_dispatch::start(
+                &self.runtime,
+                &self.results,
+                &call,
+                message_index,
+                dynamic_mcp,
+                context,
+                self.store.as_ref(),
+            )
+            .await?
+        };
         messages.extend(started.messages);
         Ok(DispatchedTool {
             messages,

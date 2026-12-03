@@ -36,6 +36,8 @@ fn model_input() -> ModelConfigInput {
         base_url: "https://example.com/v1".into(),
         use_full_url: false,
         api_key: "upstream".into(),
+        backup_api_keys: None,
+        max_concurrency_per_key: None,
         tooltip_data: "test".into(),
         model_id: "qwen/model".into(),
         reasoning_effort: None,
@@ -51,6 +53,7 @@ fn model_input() -> ModelConfigInput {
         anthropic_max_tokens: None,
         anthropic_thinking_effort: None,
         thinking_budget_tokens: None,
+        auto_disable: None,
     }
 }
 
@@ -188,6 +191,40 @@ async fn disabled_and_unauthorized_requests_cannot_list_models() {
         serde_json::from_str::<Value>(&body).unwrap()["data"][0]["id"],
         "work/qwen/model"
     );
+}
+
+#[tokio::test]
+async fn disabled_models_are_not_listed_or_callable() {
+    let (router, _provider, store, _directory) = setup().await;
+    let model = store.models().await.unwrap().remove(0);
+    store
+        .set_model_enabled(&model.model_hash, false)
+        .await
+        .unwrap();
+    store
+        .set_external_api_settings(ExternalApiSettings {
+            enabled: true,
+            api_key: "secret".into(),
+        })
+        .await
+        .unwrap();
+
+    let (status, body) = send(router.clone(), "GET", "/byok/v1/models", Some("secret"), json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["data"],
+        json!([])
+    );
+
+    let (status, body) = send(
+        router,
+        "POST",
+        "/byok/v1/chat/completions",
+        Some("secret"),
+        json!({"model":"work/qwen/model","messages":[{"role":"user","content":"hello"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }
 
 #[tokio::test]
@@ -636,10 +673,12 @@ async fn all_entry_and_upstream_protocol_pairs_preserve_cache_usage() {
         model.api_key = "secret".into();
         store.create_model(&model).await.unwrap();
     }
+    let key_pool = cursor_server::provider::ModelKeyPool::default();
     let provider = ProviderRouter::new(
         store.clone(),
         plugins.clone(),
         NetworkClients::new(store.clone()),
+        key_pool.clone(),
         Duration::from_secs(10),
         Duration::from_secs(10),
     );
@@ -650,6 +689,7 @@ async fn all_entry_and_upstream_protocol_pairs_preserve_cache_usage() {
         Some(byok::NativeForwarder::new(
             store.clone(),
             NetworkClients::new(store.clone()),
+            key_pool,
             Duration::from_secs(10),
             Duration::from_secs(10),
         )),
@@ -840,6 +880,7 @@ async fn matching_http_protocols_forward_native_requests_and_responses() {
                     Some(byok::NativeForwarder::new(
                         store.clone(),
                         NetworkClients::new(store.clone()),
+                        cursor_server::provider::ModelKeyPool::default(),
                         Duration::from_secs(10),
                         Duration::from_secs(10),
                     )),
@@ -881,6 +922,7 @@ async fn matching_http_protocols_forward_native_requests_and_responses() {
             Some(byok::NativeForwarder::new(
                 store.clone(),
                 NetworkClients::new(store.clone()),
+                cursor_server::provider::ModelKeyPool::default(),
                 Duration::from_secs(10),
                 Duration::from_secs(10),
             )),

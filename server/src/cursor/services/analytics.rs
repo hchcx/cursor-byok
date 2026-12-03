@@ -14,6 +14,8 @@ use crate::{api::cursor::proxy, Error, Result};
 
 pub const BOOTSTRAP_STATSIG_PATH: &str = "/aiserver.v1.AnalyticsService/BootstrapStatsig";
 const AGENT_RETRIES_GATE: &str = "nal_agent_retries";
+const AGENT_HOST_GATE: &str = "cursor_agent_host";
+const AGENT_HOST_LOCAL_LOOP_GATE: &str = "agent_host_local_loop";
 const LOCAL_RULE: &str = "local_enabled";
 
 #[derive(Clone, PartialEq, Message)]
@@ -52,6 +54,7 @@ fn patch_upstream(response: proxy::BufferedResponse) -> Result<Response<Body>> {
     let mut message = BootstrapStatsigResponse::decode(payload)?;
     let mut config = serde_json::from_str::<Value>(&message.config)?;
     enable_agent_retries(&mut config)?;
+    disable_agent_host(&mut config)?;
     message.config = serde_json::to_string(&config)?;
     Ok(response.with_body(encode_unary(&message, framed)))
 }
@@ -75,6 +78,7 @@ fn local_response() -> Result<Response<Body>> {
         "time": generated_at_ms
     });
     enable_agent_retries(&mut config)?;
+    disable_agent_host(&mut config)?;
     let message = BootstrapStatsigResponse {
         config: serde_json::to_string(&config)?,
         generated_at_ms,
@@ -146,6 +150,45 @@ fn enabled_gate(name: &str) -> Value {
     })
 }
 
+fn disabled_gate(name: &str) -> Value {
+    json!({
+        "name": name,
+        "value": false,
+        "rule_id": LOCAL_RULE,
+        "ruleID": LOCAL_RULE,
+        "group_name": LOCAL_RULE,
+        "groupName": LOCAL_RULE,
+        "secondary_exposures": [],
+        "secondaryExposures": [],
+        "undelegated_secondary_exposures": [],
+        "undelegatedSecondaryExposures": [],
+        "is_device_based": false,
+        "isDeviceBased": false,
+        "id_type": "userID",
+        "idType": "userID"
+    })
+}
+
+/// Forces Cursor to use the legacy agent.v1 BidiAppend protocol instead of the
+/// newer RunInference path introduced in 3.32.x. Without this, the agent host
+/// local-loop sends `RunInferenceClientMessage` payloads that the BYOK server
+/// cannot decode (wire type mismatch).
+fn disable_agent_host(config: &mut Value) -> Result<()> {
+    let host_key = statsig_key(config, AGENT_HOST_GATE);
+    let loop_key = statsig_key(config, AGENT_HOST_LOCAL_LOOP_GATE);
+    let root = config
+        .as_object_mut()
+        .ok_or_else(|| Error::Protocol("Statsig bootstrap config must be an object".into()))?;
+    let gates = root
+        .entry("feature_gates")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| Error::Protocol("Statsig feature_gates must be an object".into()))?;
+    gates.insert(host_key.clone(), disabled_gate(&host_key));
+    gates.insert(loop_key.clone(), disabled_gate(&loop_key));
+    Ok(())
+}
+
 fn unary_payload(body: &Bytes) -> Result<(bool, &[u8])> {
     if body.len() < 5 {
         return Ok((false, body));
@@ -174,3 +217,36 @@ fn encode_unary(message: &impl Message, framed: bool) -> Bytes {
     output.extend_from_slice(&payload);
     output.freeze()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disables_agent_host_gates_in_local_bootstrap() {
+        let mut config = json!({
+            "feature_gates": {},
+            "hash_used": "none"
+        });
+        disable_agent_host(&mut config).unwrap();
+        let gates = config.get("feature_gates").unwrap();
+        for gate_name in [AGENT_HOST_GATE, AGENT_HOST_LOCAL_LOOP_GATE] {
+            let gate = gates.get(gate_name).unwrap();
+            assert_eq!(gate["name"], gate_name);
+            assert_eq!(gate["value"], false);
+        }
+    }
+
+    #[test]
+    fn disables_agent_host_gates_with_hashed_keys() {
+        let mut config = json!({
+            "feature_gates": {},
+            "hash_used": "djb2"
+        });
+        disable_agent_host(&mut config).unwrap();
+        let gates = config.get("feature_gates").unwrap().as_object().unwrap();
+        assert_eq!(gates.len(), 2);
+        assert!(gates.values().all(|gate| gate["value"] == false));
+    }
+}
+

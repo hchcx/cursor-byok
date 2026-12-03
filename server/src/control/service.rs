@@ -82,6 +82,8 @@ pub struct ModelDiscoveryInput {
     #[serde(rename = "type")]
     pub model_type: ModelType,
     pub base_url: String,
+    #[serde(default)]
+    pub use_full_url: bool,
     pub api_key: String,
     #[serde(default)]
     pub custom_headers_enabled: bool,
@@ -106,6 +108,15 @@ pub struct ModelConnectivityResult {
     pub tokens_per_second: f64,
     pub tokens_estimated: bool,
     pub output: String,
+}
+
+/// 模型测试开始时捕获的并发快照；只有数据库仍与快照一致时才允许自动停用。
+#[derive(Clone, Copy)]
+struct AutoDisableSnapshot {
+    updated_at_ms: i64,
+    enabled: bool,
+    auto_disable: bool,
+    single_key: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -166,6 +177,10 @@ impl ControlService {
             app_version,
             model_tests: Arc::new(Mutex::new(BTreeMap::new())),
         })
+    }
+
+    pub(super) async fn recorded_request_body(&self, call_id: &str) -> Result<Option<serde_json::Value>> {
+        Ok(self.store.llm_call_request(call_id).await?.map(|request| request.body))
     }
 
     pub fn cursor_harness(&self) -> &CursorHarness {
@@ -381,6 +396,10 @@ impl ControlService {
         self.store.update_model(model_hash, input).await
     }
 
+    pub async fn set_model_enabled(&self, model_hash: &str, enabled: bool) -> Result<ModelConfig> {
+        self.store.set_model_enabled(model_hash, enabled).await
+    }
+
     pub async fn test_model(
         &self,
         model_hash: &str,
@@ -425,16 +444,24 @@ impl ControlService {
         const TEST_PROMPT: &str = "Output the numbers 1 through 120 separated by a single space. No commas, no newlines, no explanation.";
 
         let mut model = ModelSpec::new(model_hash);
+        let auto_disable_snapshot;
         if model_hash.starts_with(crate::plugin::ADAPTER_ID_PREFIX) {
             let descriptor = self.plugins.model_descriptor(model_hash).await?;
             model.display_name = Some(descriptor.display_name);
             model.max_output_tokens = Some(descriptor.max_output_tokens.unwrap_or(65_536));
+            auto_disable_snapshot = None;
         } else {
             let configured = self
                 .store
                 .model(model_hash)
                 .await?
                 .ok_or_else(|| Error::RunNotFound(format!("model {model_hash}")))?;
+            auto_disable_snapshot = Some(AutoDisableSnapshot {
+                updated_at_ms: configured.updated_at_ms,
+                enabled: configured.enabled,
+                auto_disable: configured.auto_disable,
+                single_key: configured.backup_api_keys().is_empty(),
+            });
             configured.configure(&mut model);
             model.max_output_tokens = Some(configured.max_output_tokens().unwrap_or(65_536));
         }
@@ -499,7 +526,15 @@ impl ControlService {
         })
         .await;
         match completed {
-            Ok(result) => result?,
+            Ok(result) => {
+                if let Err(error) = result {
+                    if !cancellation.is_cancelled() {
+                        self.maybe_auto_disable(model_hash, auto_disable_snapshot, &error)
+                            .await;
+                    }
+                    return Err(error);
+                }
+            }
             Err(_) => {
                 cancellation.cancel();
                 self.store
@@ -545,15 +580,66 @@ impl ControlService {
         })
     }
 
+    /// 用户主动测试出现确定性结构化失败时，按测试开始时的快照自动停用模型。
+    ///
+    /// 取消、超时、429、5xx、SSE 普通错误和存在备用密钥的模型都不会进入这里。
+    async fn maybe_auto_disable(
+        &self,
+        model_hash: &str,
+        snapshot: Option<AutoDisableSnapshot>,
+        error: &Error,
+    ) {
+        let Some(snapshot) = snapshot else { return };
+        if !snapshot.enabled || !snapshot.auto_disable || !snapshot.single_key {
+            return;
+        }
+        let Error::ProviderRejected(rejection) = error else {
+            return;
+        };
+        let Some(reason) = rejection.auto_disable_reason() else {
+            return;
+        };
+        match self
+            .store
+            .disable_model_if_unchanged(model_hash, snapshot.updated_at_ms, reason)
+            .await
+        {
+            Ok(true) => tracing::warn!(
+                model_hash,
+                reason,
+                "model auto-disabled after deterministic connectivity failure"
+            ),
+            Ok(false) => tracing::info!(
+                model_hash,
+                "model changed during connectivity test; skipped auto-disable"
+            ),
+            Err(error) => tracing::warn!(
+                model_hash,
+                %error,
+                "failed to persist model auto-disable state"
+            ),
+        }
+    }
+
     pub async fn discover_models(&self, input: &ModelDiscoveryInput) -> Result<DiscoveredModels> {
         let client = self.clients.default_client().await?;
         let base_url = crate::model::normalize_request_url(&input.base_url)?;
+        let provider_type = match input.model_type {
+            ModelType::OpenAi => ProviderType::OpenAiResponses,
+            ModelType::Anthropic => ProviderType::Anthropic,
+            ModelType::Gemini => {
+                if input.use_full_url {
+                    return Err(Error::Config(
+                        "Gemini model discovery requires a server URL, not a complete request URL"
+                            .into(),
+                    ));
+                }
+                ProviderType::Gemini
+            }
+        };
         discover_models_from_endpoint(
             &client,
-            match input.model_type {
-                ModelType::OpenAi => ProviderType::OpenAiResponses,
-                ModelType::Anthropic => ProviderType::Anthropic,
-            },
+            provider_type,
             &base_url,
             &input.api_key,
             if input.custom_headers_enabled {
@@ -887,6 +973,7 @@ async fn discover_models_from_endpoint(
         ProviderType::Anthropic => {
             anthropic_models(client, base_url, api_key, custom_headers).await?
         }
+        ProviderType::Gemini => gemini_models(client, base_url, api_key, custom_headers).await?,
         ProviderType::Plugin => {
             return Err(Error::Config(
                 "plugin providers discover models through their plugin".into(),
@@ -1071,6 +1158,79 @@ async fn anthropic_models_at(
         }
     }
     Ok(found.into_iter().collect())
+}
+
+fn gemini_models_url(base_url: &str) -> Result<Url> {
+    let mut url = Url::parse(base_url)
+        .map_err(|error| Error::Config(format!("invalid model request URL: {error}")))?;
+    let path = url.path().trim_end_matches('/');
+    let path = path
+        .strip_suffix("/v1beta")
+        .or_else(|| path.strip_suffix("/v1"))
+        .unwrap_or(path);
+    url.set_path(&format!("{path}/v1beta/models"));
+    url.set_query(None);
+    url.set_fragment(None);
+    Ok(url)
+}
+
+async fn gemini_models(
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    custom_headers: &serde_json::Value,
+) -> Result<Vec<String>> {
+    let url = gemini_models_url(base_url)?;
+    let mut page_token = None::<String>;
+    let mut found = Vec::new();
+    loop {
+        let mut request = client
+            .get(url.clone())
+            .query(&[("pageSize", "1000")]);
+        if !api_key.is_empty() {
+            request = request.header("x-goog-api-key", api_key);
+        }
+        if let Some(page_token) = &page_token {
+            request = request.query(&[("pageToken", page_token)]);
+        }
+        let response = apply_discovery_headers(request, custom_headers)?
+            .send()
+            .await?;
+        let status = response.status();
+        let body: serde_json::Value = response.json().await?;
+        if !status.is_success() {
+            return Err(Error::Provider(format!(
+                "model discovery failed ({status}): {body}"
+            )));
+        }
+        found.extend(
+            body.get("models")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|model| {
+                    model
+                        .get("supportedGenerationMethods")
+                        .and_then(serde_json::Value::as_array)
+                        .is_none_or(|methods| {
+                            methods.iter().any(|method| {
+                                method.as_str() == Some("generateContent")
+                            })
+                        })
+                })
+                .filter_map(|model| model.get("name").and_then(serde_json::Value::as_str))
+                .map(|name| name.strip_prefix("models/").unwrap_or(name).to_owned()),
+        );
+        page_token = body
+            .get("nextPageToken")
+            .and_then(serde_json::Value::as_str)
+            .filter(|token| !token.is_empty())
+            .map(str::to_owned);
+        if page_token.is_none() {
+            break;
+        }
+    }
+    Ok(found)
 }
 
 fn model_ids(value: &serde_json::Value) -> Vec<String> {

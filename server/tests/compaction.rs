@@ -32,6 +32,8 @@ async fn summarize_replaces_model_history_and_preserves_cursor_history() {
             base_url: "https://example.com/v1/chat/completions".into(),
             use_full_url: true,
             api_key: "test-key".into(),
+            backup_api_keys: None,
+            max_concurrency_per_key: None,
             tooltip_data: "Test Model".into(),
             model_id: "test-model".into(),
             reasoning_effort: None,
@@ -47,6 +49,7 @@ async fn summarize_replaces_model_history_and_preserves_cursor_history() {
             anthropic_max_tokens: None,
             anthropic_thinking_effort: None,
             thinking_budget_tokens: None,
+            auto_disable: None,
         })
         .await
         .unwrap();
@@ -208,6 +211,8 @@ async fn automatic_compaction_preflights_provider_input_and_records_rebuilt_toke
             base_url: "https://example.com/v1/chat/completions".into(),
             use_full_url: true,
             api_key: "test-key".into(),
+            backup_api_keys: None,
+            max_concurrency_per_key: None,
             tooltip_data: "Auto Compact Model".into(),
             model_id: "auto-compact-model".into(),
             reasoning_effort: None,
@@ -223,6 +228,7 @@ async fn automatic_compaction_preflights_provider_input_and_records_rebuilt_toke
             anthropic_max_tokens: None,
             anthropic_thinking_effort: None,
             thinking_budget_tokens: None,
+            auto_disable: None,
         })
         .await
         .unwrap();
@@ -323,6 +329,8 @@ async fn incremental_preflight_uses_conversation_anchor_across_model_switch() {
             base_url: "https://example.com/v1/chat/completions".into(),
             use_full_url: true,
             api_key: "test-key".into(),
+            backup_api_keys: None,
+            max_concurrency_per_key: None,
             tooltip_data: "Anchor Model A".into(),
             model_id: "anchor-model-a".into(),
             reasoning_effort: None,
@@ -338,6 +346,7 @@ async fn incremental_preflight_uses_conversation_anchor_across_model_switch() {
             anthropic_max_tokens: None,
             anthropic_thinking_effort: None,
             thinking_budget_tokens: None,
+            auto_disable: None,
         })
         .await
         .unwrap();
@@ -350,6 +359,8 @@ async fn incremental_preflight_uses_conversation_anchor_across_model_switch() {
             base_url: "https://example.com/v1/chat/completions".into(),
             use_full_url: true,
             api_key: "test-key".into(),
+            backup_api_keys: None,
+            max_concurrency_per_key: None,
             tooltip_data: "Anchor Model B".into(),
             model_id: "anchor-model-b".into(),
             reasoning_effort: None,
@@ -365,6 +376,7 @@ async fn incremental_preflight_uses_conversation_anchor_across_model_switch() {
             anthropic_max_tokens: None,
             anthropic_thinking_effort: None,
             thinking_budget_tokens: None,
+            auto_disable: None,
         })
         .await
         .unwrap();
@@ -425,6 +437,8 @@ async fn irreducibly_oversized_current_input_fails_before_provider_dispatch() {
             base_url: "https://example.com/v1/chat/completions".into(),
             use_full_url: true,
             api_key: "test-key".into(),
+            backup_api_keys: None,
+            max_concurrency_per_key: None,
             tooltip_data: "Overflow Model".into(),
             model_id: "overflow-model".into(),
             reasoning_effort: None,
@@ -440,6 +454,7 @@ async fn irreducibly_oversized_current_input_fails_before_provider_dispatch() {
             anthropic_max_tokens: None,
             anthropic_thinking_effort: None,
             thinking_budget_tokens: None,
+            auto_disable: None,
         })
         .await
         .unwrap();
@@ -483,6 +498,8 @@ fn windowed_model(model_id: &str, context_window_tokens: Option<u64>) -> ModelCo
         base_url: "https://example.com/v1/chat/completions".into(),
         use_full_url: true,
         api_key: "test-key".into(),
+        backup_api_keys: None,
+        max_concurrency_per_key: None,
         tooltip_data: model_id.into(),
         model_id: model_id.into(),
         reasoning_effort: None,
@@ -498,6 +515,7 @@ fn windowed_model(model_id: &str, context_window_tokens: Option<u64>) -> ModelCo
         anthropic_max_tokens: None,
         anthropic_thinking_effort: None,
         thinking_budget_tokens: None,
+        auto_disable: None,
     }
 }
 

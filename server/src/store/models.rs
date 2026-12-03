@@ -4,7 +4,10 @@ use std::{collections::HashSet, str::FromStr};
 use sqlx::{Row, Sqlite, Transaction};
 
 use crate::{
-    model::{model_hash, normalize_model_input, ModelConfig, ModelConfigInput, ModelType},
+    model::{
+        model_hash, normalize_model_input, BackupApiKeys, ModelConfig, ModelConfigInput,
+        ModelType,
+    },
     Error, Result,
 };
 
@@ -16,13 +19,28 @@ const MODEL_COLUMNS: &str = r#"
     openai_extra_params_json, custom_headers_enabled, custom_headers_json,
     anthropic_extra_params_enabled, anthropic_extra_params_json, context_window_tokens,
     max_completion_tokens, anthropic_max_tokens, anthropic_thinking_effort,
-    thinking_budget_tokens, created_at_ms, updated_at_ms
+    thinking_budget_tokens, backup_api_keys_json, max_concurrency_per_key,
+    enabled, auto_disable, disabled_reason, disabled_at_ms,
+    created_at_ms, updated_at_ms
 "#;
 
 impl Store {
     pub async fn models(&self) -> Result<Vec<ModelConfig>> {
         let query =
             format!("SELECT {MODEL_COLUMNS} FROM model_configs ORDER BY sort_order, display_name");
+        sqlx::query(&query)
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .map(model_from_row)
+            .collect()
+    }
+
+    /// 可用于 Cursor/BYOK 目录和调用的模型。管理界面仍使用 `models()` 查看全部模型。
+    pub async fn enabled_models(&self) -> Result<Vec<ModelConfig>> {
+        let query = format!(
+            "SELECT {MODEL_COLUMNS} FROM model_configs WHERE enabled = 1 ORDER BY sort_order, display_name"
+        );
         sqlx::query(&query)
             .fetch_all(&self.pool)
             .await?
@@ -106,14 +124,38 @@ impl Store {
         current_hash: &str,
         input: &ModelConfigInput,
     ) -> Result<ModelConfig> {
+        let now = now_ms();
+        let _write = self.writes.lock().await;
         let current = self
             .model(current_hash)
             .await?
             .ok_or_else(|| Error::RunNotFound(format!("model {current_hash}")))?;
-        let input = normalize_model_input(input)?;
+        let mut input = normalize_model_input(input)?;
+        let endpoint_changed = current.request_url()? != input.request_url()?;
+        let provider_changed = current.provider_type() != input.provider_type();
+        if !current.backup_api_keys().is_empty()
+            && (endpoint_changed || provider_changed)
+            && input.backup_api_keys.is_none()
+        {
+            return Err(Error::Config(
+                "changing the model request URL or provider requires an explicit backup_api_keys replacement list; send [] to remove the existing backup keys".into(),
+            ));
+        }
+        if input.backup_api_keys.is_none() {
+            input.backup_api_keys = Some(current.backup_api_keys().to_vec());
+        }
+        if input.max_concurrency_per_key.is_none() {
+            input.max_concurrency_per_key = Some(current.max_concurrency_per_key);
+        }
+        if input.auto_disable.is_none() {
+            input.auto_disable = Some(current.auto_disable);
+        }
+        let input = normalize_model_input(&input)?;
         let next_hash = model_hash(&input)?;
-        let now = now_ms();
-        let _write = self.writes.lock().await;
+        let backup_api_keys_json =
+            serde_json::to_string(input.backup_api_keys.as_deref().unwrap_or_default())?;
+        let max_concurrency_per_key = i64::from(input.max_concurrency_per_key.unwrap_or(0));
+        let auto_disable = i64::from(input.auto_disable.unwrap_or(false));
         let mut transaction = self.pool.begin().await?;
         if next_hash != current.model_hash {
             sqlx::query("UPDATE llm_calls SET model_hash = NULL WHERE model_hash = ?")
@@ -129,7 +171,8 @@ impl Store {
                 custom_headers_enabled = ?, custom_headers_json = ?,
                 anthropic_extra_params_enabled = ?, anthropic_extra_params_json = ?,
                 context_window_tokens = ?, max_completion_tokens = ?, anthropic_max_tokens = ?,
-                anthropic_thinking_effort = ?, thinking_budget_tokens = ?, updated_at_ms = ?
+                anthropic_thinking_effort = ?, thinking_budget_tokens = ?,
+                backup_api_keys_json = ?, max_concurrency_per_key = ?, auto_disable = ?, updated_at_ms = ?
             WHERE model_hash = ?"#,
         )
         .bind(&next_hash)
@@ -155,6 +198,9 @@ impl Store {
         .bind(input.anthropic_max_tokens.map(to_i64).transpose()?)
         .bind(&input.anthropic_thinking_effort)
         .bind(input.thinking_budget_tokens.map(to_i64).transpose()?)
+        .bind(backup_api_keys_json)
+        .bind(max_concurrency_per_key)
+        .bind(auto_disable)
         .bind(now)
         .bind(current_hash)
         .execute(&mut *transaction)
@@ -167,6 +213,64 @@ impl Store {
             .model(&next_hash)
             .await?
             .expect("updated model must exist"))
+    }
+
+    /// 只切换启用状态，不清空或覆盖其他模型设置。
+    pub async fn set_model_enabled(&self, hash: &str, enabled: bool) -> Result<ModelConfig> {
+        let now = now_ms();
+        let _write = self.writes.lock().await;
+        let result = if enabled {
+            sqlx::query(
+                r#"UPDATE model_configs
+                   SET enabled = 1, disabled_reason = NULL, disabled_at_ms = NULL, updated_at_ms = ?
+                   WHERE model_hash = ?"#,
+            )
+            .bind(now)
+            .bind(hash)
+            .execute(&self.pool)
+            .await?
+        } else {
+            sqlx::query("UPDATE model_configs SET enabled = 0, updated_at_ms = ? WHERE model_hash = ?")
+                .bind(now)
+                .bind(hash)
+                .execute(&self.pool)
+                .await?
+        };
+        if result.rows_affected() != 1 {
+            return Err(Error::RunNotFound(format!("model {hash}")));
+        }
+        self.model(hash)
+            .await?
+            .ok_or_else(|| Error::RunNotFound(format!("model {hash}")))
+    }
+
+    /// 仅当测试开始时保存的快照仍与数据库一致时自动停用。
+    ///
+    /// 条件更新保证迟到的测试结果不会覆盖用户在测试期间修改的设置。模型存在
+    /// 备用密钥时调用方不会触发此方法，这里再用 `backup_api_keys_json = '[]'`
+    /// 兜底，确保只有单密钥确定性结果可以停用。
+    pub async fn disable_model_if_unchanged(
+        &self,
+        hash: &str,
+        expected_updated_at_ms: i64,
+        reason: &str,
+    ) -> Result<bool> {
+        let now = now_ms();
+        let _write = self.writes.lock().await;
+        let result = sqlx::query(
+            r#"UPDATE model_configs
+               SET enabled = 0, disabled_reason = ?, disabled_at_ms = ?, updated_at_ms = ?
+               WHERE model_hash = ? AND updated_at_ms = ?
+                 AND enabled = 1 AND auto_disable = 1 AND backup_api_keys_json = '[]'"#,
+        )
+        .bind(reason)
+        .bind(now)
+        .bind(now)
+        .bind(hash)
+        .bind(expected_updated_at_ms)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
     }
 
     pub async fn delete_model(&self, hash: &str) -> Result<()> {
@@ -248,12 +352,18 @@ async fn insert_model_with_conflict(
             openai_extra_params_json, custom_headers_enabled, custom_headers_json,
             anthropic_extra_params_enabled, anthropic_extra_params_json, context_window_tokens,
             max_completion_tokens, anthropic_max_tokens, anthropic_thinking_effort,
-            thinking_budget_tokens, created_at_ms, updated_at_ms
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
+            thinking_budget_tokens, backup_api_keys_json, max_concurrency_per_key,
+            enabled, auto_disable, disabled_reason, disabled_at_ms,
+            created_at_ms, updated_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
     );
     if ignore_existing {
         statement.push_str(" ON CONFLICT(model_hash) DO NOTHING");
     }
+    let backup_api_keys_json =
+        serde_json::to_string(input.backup_api_keys.as_deref().unwrap_or_default())?;
+    let max_concurrency_per_key = i64::from(input.max_concurrency_per_key.unwrap_or(0));
+    let auto_disable = i64::from(input.auto_disable.unwrap_or(false));
     let result = sqlx::query(&statement)
         .bind(hash)
         .bind(input.sort_order)
@@ -278,6 +388,12 @@ async fn insert_model_with_conflict(
         .bind(input.anthropic_max_tokens.map(to_i64).transpose()?)
         .bind(&input.anthropic_thinking_effort)
         .bind(input.thinking_budget_tokens.map(to_i64).transpose()?)
+        .bind(backup_api_keys_json)
+        .bind(max_concurrency_per_key)
+        .bind(1_i64)
+        .bind(auto_disable)
+        .bind(Option::<String>::None)
+        .bind(Option::<i64>::None)
         .bind(now)
         .bind(now)
         .execute(&mut **transaction)
@@ -295,6 +411,17 @@ fn model_from_row(row: sqlx::sqlite::SqliteRow) -> Result<ModelConfig> {
         base_url: row.try_get("base_url")?,
         use_full_url: row.try_get("use_full_url")?,
         api_key: row.try_get("api_key")?,
+        backup_api_keys: BackupApiKeys::from_strings(serde_json::from_str(
+            row.try_get::<String, _>("backup_api_keys_json")?.as_str(),
+        )?),
+        max_concurrency_per_key: u32::try_from(
+            row.try_get::<i64, _>("max_concurrency_per_key")?,
+        )
+        .map_err(|_| Error::Config("max_concurrency_per_key is out of range".into()))?,
+        enabled: row.try_get::<i64, _>("enabled")? != 0,
+        auto_disable: row.try_get::<i64, _>("auto_disable")? != 0,
+        disabled_reason: row.try_get("disabled_reason")?,
+        disabled_at_ms: row.try_get("disabled_at_ms")?,
         tooltip_data: row.try_get("tooltip_data")?,
         model_id: row.try_get("model_id")?,
         reasoning_effort: row.try_get("reasoning_effort")?,
@@ -348,6 +475,8 @@ mod tests {
             base_url: "https://example.com/v1/chat/completions".into(),
             use_full_url: true,
             api_key: "test-key".into(),
+            backup_api_keys: None,
+            max_concurrency_per_key: None,
             tooltip_data: "Test Model".into(),
             model_id: "test-model".into(),
             reasoning_effort: None,
@@ -363,6 +492,7 @@ mod tests {
             anthropic_max_tokens: None,
             anthropic_thinking_effort: None,
             thinking_budget_tokens: None,
+            auto_disable: None,
         }
     }
 

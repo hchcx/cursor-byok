@@ -14,7 +14,9 @@ use crate::{
             CheckpointBuilder,
         },
         compile::{
-            compile_injection, compile_user_message_action, CursorRunContext, RuntimeAction,
+            background_completion_projection, compile_background_completion, compile_execute_plan,
+            compile_injection, compile_user_message_action, plan_projection, CursorRunContext,
+            RuntimeAction,
         },
         prompting::PromptCompiler,
         protocol::events,
@@ -52,6 +54,7 @@ pub struct ConversationOutput {
     compiler: PromptCompiler,
     blob_sync: BlobSynchronizer,
     injection_ids: HashSet<String>,
+    completion_ids: HashSet<String>,
     pending_injections: HashMap<String, PendingInjection>,
     superseded: CancellationToken,
 }
@@ -105,6 +108,7 @@ impl ConversationOutput {
             compiler: runtime.compiler,
             blob_sync: runtime.blob_sync,
             injection_ids: HashSet::new(),
+            completion_ids: HashSet::new(),
             pending_injections: HashMap::new(),
             superseded: runtime.superseded,
         }
@@ -116,7 +120,10 @@ impl ConversationOutput {
             if !self.superseded.is_cancelled() {
                 self.abort_execs().await;
                 let (category, summary) = match error {
-                    Error::Provider(_) | Error::Http(_) => ("provider", error.to_string()),
+                    Error::Provider(_)
+                    | Error::ProviderRateLimited { .. }
+                    | Error::ProviderRejected(_)
+                    | Error::Http(_) => ("provider", error.to_string()),
                     Error::Store(_) | Error::Database(_) | Error::Migration(_) => {
                         ("store", error.to_string())
                     }
@@ -242,6 +249,20 @@ impl ConversationOutput {
                             &mut interrupted_tool_calls,
                         )
                         .await?;
+                    }
+                    RuntimeAction::ExecutePlan(action) => {
+                        self.forward_execute_plan(
+                            action,
+                            active_round.as_ref(),
+                            &active_tool_calls,
+                            &completions,
+                            &mut interrupted_rounds,
+                            &mut interrupted_tool_calls,
+                        )
+                        .await?;
+                    }
+                    RuntimeAction::BackgroundCompletion(action) => {
+                        self.forward_background_completion(action).await?;
                     }
                 },
                 Input::RuntimeAction(None) => {
@@ -746,7 +767,7 @@ impl ConversationOutput {
                                     for _ in 0..3 {
                                         self.checkpoint.publish(&self.handle, &checkpoint).await?;
                                     }
-                                    return Ok(RunFinish::TurnCompleted);
+                                    return Ok(RunFinish::TurnCompleted(Box::new(checkpoint)));
                                 }
                                 let checkpoints = final_checkpoint.take().ok_or_else(|| {
                                     Error::Protocol("Completed without final state".into())
@@ -760,9 +781,9 @@ impl ConversationOutput {
                                     .await?;
                                 self.handle.emit(&pb::AgentServerMessage {
                                     ttft_breakdown: None,
-                                    message: Some(pb::agent_server_message::Message::ConversationCheckpointUpdate(checkpoints.settled)),
+                                    message: Some(pb::agent_server_message::Message::ConversationCheckpointUpdate(checkpoints.settled.clone())),
                                 })?;
-                                Ok(RunFinish::TurnCompleted)
+                                Ok(RunFinish::TurnCompleted(Box::new(checkpoints.settled)))
                             }
                             RunOutcome::Cancelled => {
                                 worker.abort();
@@ -863,6 +884,110 @@ impl ConversationOutput {
             },
         )
         .await
+    }
+
+    async fn forward_execute_plan(
+        &mut self,
+        action: pb::ExecutePlanAction,
+        active_round: Option<&ToolRoundId>,
+        active_tool_calls: &HashSet<String>,
+        completions: &HashMap<String, ToolCompletion>,
+        interrupted_rounds: &mut HashSet<ToolRoundId>,
+        interrupted_tool_calls: &mut HashSet<String>,
+    ) -> Result<()> {
+        let conversation_id = ConversationId::new(&self.context.exec.conversation_id);
+        let projection = plan_projection(&action)?;
+        let event_id = projection.event_id.clone();
+        // The run-starting path stores the same identity with its own timestamp.
+        // Reusing the stored message avoids compiling a second, slightly
+        // different copy that the checkpoint identity check would reject.
+        if self
+            .store
+            .message(&conversation_id, &format!("runtime:{event_id}"))
+            .await?
+            .is_some()
+        {
+            return Ok(());
+        }
+        if self.injection_ids.contains(&event_id) {
+            return Ok(());
+        }
+        let request_context = action.request_context.clone().unwrap_or_default();
+        let message = compile_execute_plan(
+            projection,
+            &request_context,
+            &self.compiler,
+            &self.blob_sync,
+        )
+        .await?;
+        self.queue_injection(
+            event_id,
+            None,
+            message,
+            InjectionState {
+                active_round,
+                active_tool_calls,
+                completions,
+                interrupted_rounds,
+                interrupted_tool_calls,
+            },
+        )
+        .await
+    }
+
+    async fn forward_background_completion(
+        &mut self,
+        action: pb::BackgroundTaskCompletionAction,
+    ) -> Result<()> {
+        let conversation_id = ConversationId::new(&self.context.exec.conversation_id);
+        let Some(projection) = background_completion_projection(&action, self.context.mode) else {
+            return Ok(());
+        };
+        let event_id = projection.event_id.clone();
+        // The run-starting path stores the same identity with its own timestamp.
+        // Reusing the stored message avoids compiling a second, slightly
+        // different copy that the checkpoint identity check would reject.
+        if self
+            .store
+            .message(&conversation_id, &format!("runtime:{event_id}"))
+            .await?
+            .is_some()
+        {
+            return Ok(());
+        }
+        if !self.completion_ids.insert(event_id.clone()) {
+            return Ok(());
+        }
+        let message = compile_background_completion(
+            projection,
+            &self.context.request_context,
+            &self.blob_sync,
+        )
+        .await?;
+        // A completion does not interrupt the active cycle; the run engine
+        // appends it from its pending queue and continues the model so the
+        // parent observes every finished Task exactly once.
+        let registry = self.registry.clone();
+        let handle = self.handle.clone();
+        tokio::spawn(async move {
+            let result = registry
+                .deliver(
+                    &conversation_id,
+                    CompiledMessages {
+                        event_id,
+                        target_run_id: None,
+                        messages: vec![message],
+                        delivery: MessageDelivery::InsertMessages,
+                    },
+                )
+                .await;
+            if matches!(result, CommandResult::RunClosing | CommandResult::RunEnded) {
+                let _ = handle
+                    .command(super::TransportCommand::BackgroundWake { action })
+                    .await;
+            }
+        });
+        Ok(())
     }
 
     async fn forward_injection(
@@ -1045,7 +1170,10 @@ pub(crate) fn finish_failed(handle: &TransportHandle, error: &Error) -> Result<(
         details: Vec::new(),
     };
     let stream_error = match error {
-        Error::Provider(_) | Error::Http(_) => {
+        Error::Provider(_)
+        | Error::ProviderRateLimited { .. }
+        | Error::ProviderRejected(_)
+        | Error::Http(_) => {
             let detail = ai::ErrorDetails {
                 error: ai::error_details::Error::ProviderError as i32,
                 details: Some(ai::CustomErrorDetails {

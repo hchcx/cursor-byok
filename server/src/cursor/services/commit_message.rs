@@ -119,11 +119,16 @@ async fn ensure_configured_model(registry: &TransportRegistry, model_id: &str) -
         plugins.model_descriptor(model_id).await?;
         return Ok(());
     }
-    if registry.store().model(model_id).await?.is_some() {
+    if registry
+        .store()
+        .model(model_id)
+        .await?
+        .is_some_and(|model| model.enabled)
+    {
         return Ok(());
     }
     Err(Error::Provider(format!(
-        "commit model {model_id} is not configured; select a configured model in the commit settings"
+        "commit model {model_id} is not configured or is disabled; select a configured model in the commit settings"
     )))
 }
 

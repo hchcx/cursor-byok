@@ -878,6 +878,7 @@ message BackgroundTaskCompletion {
 // Copied from: local:agent.v1.BackgroundTaskCompletionAction (var: tvs)
 message BackgroundTaskCompletionAction {
   repeated BackgroundTaskCompletion completions = 1;
+  RequestContext request_context = 3;
 }
 
 // Copied from: local:agent.v1.BackgroundTaskCompletionReason (var: lfn)

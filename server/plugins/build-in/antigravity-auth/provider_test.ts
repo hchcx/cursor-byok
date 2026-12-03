@@ -6,6 +6,7 @@ import type {
 } from "cursor-byok:plugin";
 import type { LlmRequest, ModelEvent } from "cursor-byok:provider";
 import type { ResourceSnapshot } from "cursor-byok:resource";
+import { antigravityModels } from "./models.ts";
 import { antigravityProvider, isQuotaError } from "./provider.ts";
 import { RESOURCE_TYPE } from "./resources.ts";
 
@@ -64,6 +65,82 @@ function request(): LlmRequest {
     cacheKey: "conv-1",
   };
 }
+
+Deno.test("model sync uses the Google account catalog, including Gemini 4 variants", async () => {
+  const models = await antigravityModels.list(
+    { resource: snapshot({ accessToken: "mock-token", projectId: "test-project" }) },
+    context({
+      fetch: (url, init) => {
+        assert(url.endsWith(":fetchAvailableModels"));
+        assertEquals(JSON.parse(init?.body ?? "{}"), { project: "test-project" });
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            models: {
+              "gemini-4-neon-xhigh": {
+                displayName: "Gemini 4 Neon (Extra)",
+                supportsThinking: true,
+              },
+              "gemini-4-hydrogen": { displayName: "Gemini 4 Hydrogen" },
+            },
+          }),
+        };
+      },
+    }),
+  );
+  assertEquals(models.map((model) => model.id), ["gemini-4-neon-xhigh", "gemini-4-hydrogen"]);
+});
+
+Deno.test("model sync refreshes an expired Google access token", async () => {
+  const models = await antigravityModels.list(
+    {
+      resource: snapshot({
+        accessToken: "expired-access-token",
+        refreshToken: "mock-refresh-token",
+        expiresAtMs: Date.now() - 1000,
+      }),
+    },
+    context({
+      fetch: (url, init) => {
+        if (url === "https://oauth2.googleapis.com/token") {
+          return { status: 200, headers: {}, body: '{"access_token":"new-access-token"}' };
+        }
+        if (init?.headers?.authorization !== "Bearer new-access-token") {
+          return { status: 401, headers: {}, body: "" };
+        }
+        return {
+          status: 200,
+          headers: {},
+          body: url.endsWith(":loadCodeAssist")
+            ? '{"cloudaicompanionProject":"current-project"}'
+            : '{"models":{"gemini-4-carbon":{"displayName":"Gemini 4 Carbon"}}}',
+        };
+      },
+    }),
+  );
+  assertEquals(models.map((model) => model.id), ["gemini-4-carbon"]);
+});
+
+Deno.test("model sync reports an empty or failed upstream catalog", async () => {
+  try {
+    await antigravityModels.list(
+      { resource: snapshot({ accessToken: "mock-token" }) },
+      context({
+        fetch: (url) =>
+          url.startsWith("https://daily-cloudcode-pa.googleapis.com/")
+            ? { status: 200, headers: {}, body: '{"models":{}}' }
+            : { status: 503, headers: {}, body: "" },
+      }),
+    );
+  } catch (error) {
+    assert(
+      error instanceof Error && error.message.includes("Unable to sync Google Antigravity models"),
+    );
+    return;
+  }
+  throw new Error("expected model sync to fail");
+});
 
 Deno.test("provider parses usage metadata including cachedContentTokenCount as cacheReadTokens", async () => {
   let requestBody = "";

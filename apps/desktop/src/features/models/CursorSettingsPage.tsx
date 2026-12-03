@@ -86,6 +86,9 @@ export function CursorSettingsPage() {
       openAIExtraParamsText: JSON.stringify(model.openai_extra_params, null, 2),
       customHeadersText: JSON.stringify(model.custom_headers, null, 2),
       anthropicExtraParamsText: JSON.stringify(model.anthropic_extra_params, null, 2),
+      backupKeysText: "",
+      backupKeyCount: model.backup_api_key_count,
+      replaceBackupKeys: false,
     });
   };
   const discover = async (): Promise<boolean> => {
@@ -96,6 +99,7 @@ export function CursorSettingsPage() {
       const result = await api.discoverModels({
         type: draft.model.type,
         base_url: draft.model.base_url.trim(),
+        use_full_url: draft.model.use_full_url,
         api_key: draft.model.api_key.trim(),
         custom_headers_enabled: draft.model.custom_headers_enabled,
         custom_headers,
@@ -151,6 +155,7 @@ export function CursorSettingsPage() {
       const result = await api.testModel(model.model_hash, active.testId, active.controller.signal);
       setModelTestResults((current) => new Map(current).set(model.model_hash, { status: "success", result }));
       if (notify) message(t("模型 {model} 连通性测试成功（{duration} ms）", { model: model.display_name, duration: result.duration_ms }));
+      if (notify) await appStore.refresh();
       return "success";
     } catch (cause) {
       if (active.cancelling || active.controller.signal.aborted) {
@@ -160,6 +165,7 @@ export function CursorSettingsPage() {
       const error = errorText(cause);
       setModelTestResults((current) => new Map(current).set(model.model_hash, { status: "error", error }));
       if (notify) message(t("连通性测试失败：{error}", { error }), { duration: 5000 });
+      if (notify) await appStore.refresh();
       return "failure";
     } finally {
       if (activeModelTests.current.get(model.model_hash) === active) activeModelTests.current.delete(model.model_hash);
@@ -183,13 +189,13 @@ export function CursorSettingsPage() {
     if (!saved) return;
     setEditing(saved);
     await testModel(saved);
-    await appStore.refresh();
   };
   const testAllModels = async () => {
     if (!testTargets.length || batchTesting) return;
     setBatchTesting(true);
     try {
       const results = await Promise.all(testTargets.map((model) => testModel(model, false)));
+      await appStore.refresh();
       const successful = results.filter((result) => result === "success").length;
       const failed = results.filter((result) => result === "failure").length;
       const cancelled = results.filter((result) => result === "cancelled").length;
@@ -230,11 +236,20 @@ export function CursorSettingsPage() {
     const group_name = groupNameDraft.trim() || null;
     const base_url = groupBaseUrlDraft.trim();
     const api_key = groupApiKeyDraft.trim();
+    // 修改服务器地址会移动请求端点；若组内已有备用密钥，后端会拒绝隐式沿用旧密钥。
+    // 下面的写入是逐个顺序执行，为避免只成功一部分，这里先整组拦截并提示逐个模型明确替换或清除。
+    const movesEndpoint = Boolean(base_url) && settingsGroup.models.some((model) => model.base_url !== base_url);
+    if (movesEndpoint && settingsGroup.models.some((model) => model.backup_api_key_count > 0)) {
+      message(t("该分组已有模型配置了备用密钥，修改服务器地址会让旧密钥被隐式使用。请逐个编辑这些模型，明确替换或清除备用密钥后再修改地址。"), { duration: 6000 });
+      return;
+    }
     setGroupSettingsBusy(true);
     try {
       for (const model of settingsGroup.models) {
+        // 批量分组更新不携带每模型并发设置与备用密钥，避免非预期覆盖。
+        const { max_concurrency_per_key: _concurrency, ...base } = modelInput(model);
         const input: ModelInput = {
-          ...modelInput(model),
+          ...base,
           group_name,
           ...(base_url ? { base_url } : {}),
           ...(api_key ? { api_key } : {}),
@@ -266,6 +281,7 @@ export function CursorSettingsPage() {
     testingModelHashes={testingModelHashes}
     testResults={modelTestResults}
     onTest={(model) => void testModel(model)}
+    onEnable={(model) => void appStore.setCursorModelEnabled(model.model_hash, true)}
     onEdit={openEdit}
     onDuplicate={(model) => void duplicateModel(model)}
     onDelete={setDeleting}
@@ -364,7 +380,17 @@ export function CursorSettingsPage() {
 }
 
 function modelInput(model: Model): ModelInput {
-  const { model_hash: _hash, created_at_ms: _created, updated_at_ms: _updated, ...input } = model;
+  // 备用密钥数量与启用/停用状态只是只读摘要，不能作为输入回写；备用密钥明文也不在这里携带。
+  const {
+    model_hash: _hash,
+    created_at_ms: _created,
+    updated_at_ms: _updated,
+    backup_api_key_count: _count,
+    enabled: _enabled,
+    disabled_reason: _reason,
+    disabled_at_ms: _disabledAt,
+    ...input
+  } = model;
   return input;
 }
 
@@ -376,8 +402,10 @@ function sharedValue(values: string[]): string | null {
 }
 
 function draftInput(draft: CursorModelDraft): ModelInput {
-  const model = {
-    ...draft.model,
+  // 备用密钥数组只由显式替换产生；草稿中即使残留也不直接回写。
+  const { backup_api_keys: _backupKeys, ...draftModel } = draft.model;
+  const model: ModelInput = {
+    ...draftModel,
     display_name: draft.model.display_name.trim(),
     base_url: draft.model.base_url.trim(),
     api_key: draft.model.api_key.trim(),
@@ -388,10 +416,20 @@ function draftInput(draft: CursorModelDraft): ModelInput {
     anthropic_extra_params: parseObject(draft.anthropicExtraParamsText, t("Anthropic 额外参数")),
   };
   if (!model.display_name || !model.base_url || !model.api_key || !model.tooltip_data || !model.model_id) throw new Error(t("服务器地址或完整请求 URL、API Key、模型名称、显示名称和备注不能为空"));
-  for (const [label, value] of [[t("上下文窗口 Token"), model.context_window_tokens], [t("最大输出 Token"), model.type === "openai" ? model.max_completion_tokens : model.anthropic_max_tokens], [t("思考预算 Token"), model.thinking_budget_tokens]] as const) {
+  for (const [label, value] of [[t("上下文窗口 Token"), model.context_window_tokens], [t("最大输出 Token"), model.type === "anthropic" ? model.anthropic_max_tokens : model.max_completion_tokens], [t("思考预算 Token"), model.thinking_budget_tokens]] as const) {
     if (value !== null && (!Number.isSafeInteger(value) || value <= 0)) throw new Error(t("{label} 必须是大于 0 的整数", { label }));
   }
+  const concurrency = model.max_concurrency_per_key;
+  if (concurrency !== undefined && (!Number.isInteger(concurrency) || concurrency < 0 || concurrency > 1024)) {
+    throw new Error(t("每密钥并发上限必须是 0 到 1024 之间的整数"));
+  }
+  if (draft.replaceBackupKeys) model.backup_api_keys = parseBackupKeys(draft.backupKeysText);
   return model;
+}
+
+/** 备用密钥按行解析，去空白并去重；返回空数组表示显式清除全部备用密钥。 */
+function parseBackupKeys(text: string): string[] {
+  return [...new Set(text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean))];
 }
 
 function parseHeaders(text: string): Record<string, string> {

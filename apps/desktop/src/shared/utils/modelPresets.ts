@@ -127,4 +127,7 @@ export const modelPresets: ModelPreset[] = [
 
 export const trimTrailingSlash = (url: string) => url.replace(/\/+$/, "");
 
-export const presetEndpoint = (preset: ModelPreset, type: ModelType): ModelPresetEndpoint => preset.endpoints[type];
+/** 预设只覆盖 Anthropic 与 OpenAI 兼容协议；Gemini 原生协议没有第三方预设。 */
+export type PresetModelType = Exclude<ModelType, "gemini">;
+
+export const presetEndpoint = (preset: ModelPreset, type: PresetModelType): ModelPresetEndpoint => preset.endpoints[type];

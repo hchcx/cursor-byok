@@ -272,6 +272,25 @@ impl Store {
         Ok(())
     }
 
+    /// The model the conversation last ran a provider call with. A background
+    /// task completion can arrive on a fresh transport without repeating
+    /// `requested_model`; reusing this identity keeps the wake-up Run on the
+    /// same model the conversation already selected instead of guessing one.
+    pub(crate) async fn latest_conversation_model(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Option<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT model_hash FROM llm_calls
+             WHERE conversation_id = ? AND trim(model_hash) <> ''
+             ORDER BY created_at_ms DESC, rowid DESC
+             LIMIT 1",
+        )
+        .bind(conversation_id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
     pub(crate) async fn latest_context_usage(
         &self,
         conversation_id: &str,

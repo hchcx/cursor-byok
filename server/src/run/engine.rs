@@ -15,7 +15,7 @@ use crate::{
 
 use super::{
     consume_model_cycle,
-    model_retry::{should_retry, MODEL_RETRY_DELAY},
+    model_retry::retry_delay,
     CommitBarrier, CommitCause, MessagesCommitted, RunCommand, RunEvent, RunFailure, RunOutcome,
     RunPort,
 };
@@ -254,6 +254,8 @@ impl RunEngine {
                 history,
             };
             let mut retries = 0_u32;
+            let mut rate_limit_retries = 0_u32;
+            let mut retry_wait = std::time::Duration::ZERO;
             let mut pending_insertions = Vec::new();
             let cycle = 'attempt: loop {
                 let call_id = if retries == 0 {
@@ -392,6 +394,7 @@ impl RunEngine {
                         // crosses the line is wedged: every retry rebuilds the
                         // same prompt and gets the same refusal.
                         if !overflow_compacted
+                            && cycle_failure.rate_limit.is_none()
                             && prepared.action != RunAction::Compact
                             && matches!(&cycle_failure.failure, RunFailure::Provider(message)
                                 if super::compaction::is_context_overflow(message))
@@ -435,16 +438,22 @@ impl RunEngine {
                                 Err(outcome) => return (outcome, usage),
                             }
                         }
-                        if !should_retry(&cycle_failure, retries) {
+                        let Some(delay) =
+                            retry_delay(&cycle_failure, retries, rate_limit_retries, retry_wait)
+                        else {
                             return (RunOutcome::Failed(cycle_failure.failure), usage);
-                        }
+                        };
                         retries += 1;
+                        if cycle_failure.rate_limit.is_some() {
+                            rate_limit_retries += 1;
+                        }
+                        retry_wait += delay;
                         let message = failure_message(&cycle_failure.failure);
                         tracing::warn!(
                             provider_call_index,
                             retries,
                             max_retries = super::model_retry::MAX_MODEL_RETRIES,
-                            delay_ms = MODEL_RETRY_DELAY.as_millis() as u64,
+                            delay_ms = delay.as_millis() as u64,
                             %message,
                             checkpoint_id = checkpoint.0,
                             "model attempt failed; retrying from current checkpoint"
@@ -462,7 +471,7 @@ impl RunEngine {
                             return (client_failure(), usage);
                         }
 
-                        let delay = tokio::time::sleep(MODEL_RETRY_DELAY);
+                        let delay = tokio::time::sleep(delay);
                         tokio::pin!(delay);
                         loop {
                             tokio::select! {
@@ -569,6 +578,7 @@ impl RunEngine {
                         }],
                     },
                     runtime_event_id: Some(event_id),
+                    background_completions: Vec::new(),
                 };
                 checkpoint = match self
                     .store
@@ -652,6 +662,7 @@ impl RunEngine {
                         tool_calls: Vec::new(),
                     },
                     runtime_event_id: None,
+                    background_completions: Vec::new(),
                 };
                 checkpoint = match self
                     .store
@@ -903,6 +914,7 @@ impl RunEngine {
                 }],
             },
             runtime_event_id: Some(event_id),
+            background_completions: Vec::new(),
         };
         let mut replacement = retained_request_context.into_iter().collect::<Vec<_>>();
         replacement.push(summary_message);

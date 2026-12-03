@@ -163,9 +163,22 @@ async fn generate(
     };
     if let Some(native) = &state.native {
         match state.store.model(&model.internal_id).await {
+            Ok(Some(config)) if !config.enabled => {
+                return api_error(StatusCode::NOT_FOUND, "model not found");
+            }
             Ok(Some(config)) if protocol.provider_type() == config.provider_type() => {
                 return match native.forward(protocol, &headers, body, &config).await {
                     Ok(response) => response,
+                    Err(Error::ProviderRateLimited { message, retry_after }) => {
+                        let mut response = api_error(StatusCode::TOO_MANY_REQUESTS, message);
+                        if let Some(wait) = retry_after {
+                            let seconds = wait.as_secs().saturating_add((wait.subsec_nanos() > 0) as u64);
+                            if let Ok(value) = seconds.to_string().parse() {
+                                response.headers_mut().insert(axum::http::header::RETRY_AFTER, value);
+                            }
+                        }
+                        response
+                    }
                     Err(error) => api_error(StatusCode::BAD_GATEWAY, error),
                 };
             }

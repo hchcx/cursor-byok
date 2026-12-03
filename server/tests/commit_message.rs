@@ -48,6 +48,8 @@ fn model_input(model_id: &str) -> ModelConfigInput {
         base_url: "https://example.com/v1".into(),
         use_full_url: false,
         api_key: "test-key".into(),
+        backup_api_keys: None,
+        max_concurrency_per_key: None,
         tooltip_data: "模型介绍".into(),
         model_id: model_id.into(),
         reasoning_effort: None,
@@ -63,6 +65,7 @@ fn model_input(model_id: &str) -> ModelConfigInput {
         anthropic_max_tokens: None,
         anthropic_thinking_effort: None,
         thinking_budget_tokens: None,
+        auto_disable: None,
     }
 }
 

@@ -19,7 +19,10 @@ use super::{
     },
     oauth_callback::{self, CallbackHandle, CallbackOutcome, CallbackRequest},
     runtime::PluginRuntime,
-    state::{now_ms, PluginStateStore, ResourceDraft, ResourcePatch, ResourceRecord, StoredModel},
+    state::{
+        now_ms, PluginStateStore, ResourceDraft, ResourcePatch, ResourceRecord, ResourceState,
+        StoredModel,
+    },
     wire,
     worker::{PluginWorker, WorkerStreamItem},
 };
@@ -257,7 +260,7 @@ impl PluginRegistry {
             let resource = match &provider.resource_type {
                 Some(resource_type) => Some((
                     resource_type.clone(),
-                    registry.select_resource(&plugin_id, resource_type).await?,
+                    registry.select_resource(&plugin_id, resource_type, &stored).await?,
                 )),
                 None => None,
             };
@@ -1146,38 +1149,51 @@ impl PluginRegistry {
             )));
         }
         let plugin_id = &entry.manifest.id;
-        let resource = match &provider.resource_type {
-            Some(resource_type) => {
-                let record = self.select_resource(plugin_id, resource_type).await?;
-                Some(record.snapshot(resource_type))
-            }
-            None => None,
+        let resources = match &provider.resource_type {
+            Some(resource_type) => self
+                .inner
+                .state
+                .resources(plugin_id, resource_type)
+                .await?
+                .into_iter()
+                .filter(|record| !matches!(record.state, ResourceState::Invalid { .. }))
+                .map(|record| (Some(record.id.clone()), record.snapshot(resource_type)))
+                .collect::<Vec<_>>(),
+            None => vec![(None, serde_json::Value::Null)],
         };
-        let value = self
-            .worker(entry, executable)
-            .await
-            .invoke(
-                "models.list",
-                serde_json::json!({ "providerId": provider.id, "resource": resource }),
-                CancellationToken::new(),
-            )
-            .await?;
-        let definitions = value
-            .as_array()
-            .ok_or_else(|| Error::Protocol("plugin models.list must return an array".into()))?;
-        let mut models = Vec::with_capacity(definitions.len());
-        let mut seen = std::collections::HashSet::new();
-        for definition in definitions {
-            let model = StoredModel::from_definition(definition)?;
-            if seen.insert(model.id.clone()) {
-                models.push(model);
+        let worker = self.worker(entry, executable).await;
+        let mut models = Vec::<StoredModel>::new();
+        let mut positions = HashMap::new();
+        let mut last_error = None;
+        for (resource_id, resource) in resources {
+            let result = worker
+                .invoke(
+                    "models.list",
+                    serde_json::json!({ "providerId": provider.id, "resource": resource }),
+                    CancellationToken::new(),
+                )
+                .await
+                .and_then(parse_model_list);
+            match result {
+                Ok(definitions) => merge_model_list(
+                    &mut models,
+                    &mut positions,
+                    definitions,
+                    resource_id.as_deref(),
+                ),
+                Err(error) => {
+                    tracing::warn!(plugin = %plugin_id, provider = %provider.id, %error, "plugin model sync failed for a resource");
+                    last_error = Some(error);
+                }
             }
         }
         if models.is_empty() {
-            return Err(Error::Provider(format!(
-                "plugin provider '{}' returned no models",
-                provider.id
-            )));
+            return Err(last_error.unwrap_or_else(|| {
+                Error::Provider(format!(
+                    "plugin provider '{}' has no available model catalog",
+                    provider.id
+                ))
+            }));
         }
         self.inner
             .state
@@ -1186,25 +1202,14 @@ impl PluginRegistry {
         Ok(models.len())
     }
 
-    /// 第一版选择策略:按创建顺序取首个可用资源;冷却到期视为可用。
     async fn select_resource(
         &self,
         plugin_id: &str,
         resource_type: &str,
+        model: &StoredModel,
     ) -> Result<ResourceRecord> {
         let records = self.inner.state.resources(plugin_id, resource_type).await?;
-        if records.is_empty() {
-            return Err(Error::Provider(format!(
-                "plugin '{plugin_id}' has no '{resource_type}' resource; add one first"
-            )));
-        }
-        let now = now_ms();
-        records
-            .iter()
-            .find(|record| record.state.is_ready(now))
-            .or_else(|| records.first())
-            .cloned()
-            .ok_or_else(|| Error::Provider("no plugin resource is available".into()))
+        select_model_resource(records, model, now_ms())
     }
 
     async fn find_record(
@@ -1299,6 +1304,108 @@ struct OAuth2AuthorizationCodeBegin {
     expires_at_ms: i64,
     #[serde(default)]
     poll_interval_ms: Option<i64>,
+}
+
+fn parse_model_list(value: serde_json::Value) -> Result<Vec<StoredModel>> {
+    let definitions = value
+        .as_array()
+        .ok_or_else(|| Error::Protocol("plugin models.list must return an array".into()))?;
+    definitions
+        .iter()
+        .map(StoredModel::from_definition)
+        .collect()
+}
+
+fn merge_model_list(
+    models: &mut Vec<StoredModel>,
+    positions: &mut HashMap<String, usize>,
+    definitions: Vec<StoredModel>,
+    resource_id: Option<&str>,
+) {
+    for mut model in definitions {
+        let position = *positions.entry(model.id.clone()).or_insert(models.len());
+        if position == models.len() {
+            model.resource_ids.clear();
+            models.push(model);
+        }
+        if let Some(id) = resource_id {
+            let ids = &mut models[position].resource_ids;
+            if !ids.iter().any(|existing| existing == id) {
+                ids.push(id.to_owned());
+            }
+        }
+    }
+}
+
+fn select_model_resource(
+    records: Vec<ResourceRecord>,
+    model: &StoredModel,
+    now: i64,
+) -> Result<ResourceRecord> {
+    records
+        .into_iter()
+        .find(|record| {
+            record.state.is_ready(now)
+                && (model.resource_ids.is_empty() || model.resource_ids.contains(&record.id))
+        })
+        .ok_or_else(|| {
+            Error::Provider(format!(
+                "no available plugin account for model '{}'",
+                model.id
+            ))
+        })
+}
+
+#[cfg(test)]
+mod model_catalog_tests {
+    use super::*;
+
+    fn ready_account(id: &str) -> ResourceRecord {
+        ResourceRecord {
+            id: id.into(),
+            key: id.into(),
+            private_data: serde_json::Value::Null,
+            state: ResourceState::Ready,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        }
+    }
+
+    #[test]
+    fn paid_models_are_synced_and_routed_to_the_account_that_lists_them() {
+        let free = parse_model_list(serde_json::json!([
+            {"id":"gemini-4-hydrogen", "displayName":"Gemini 4 Hydrogen"}
+        ]))
+        .unwrap();
+        let pro = parse_model_list(serde_json::json!([
+            {"id":"gemini-4-hydrogen", "displayName":"Gemini 4 Hydrogen"},
+            {"id":"gemini-4-carbon-high", "displayName":"Gemini 4 Carbon"},
+            {"id":"gemini-4-hydrogen-tiered-xhigh", "displayName":"Gemini 4 Hydrogen"}
+        ]))
+        .unwrap();
+        let mut models = Vec::new();
+        let mut positions = HashMap::new();
+        merge_model_list(&mut models, &mut positions, free, Some("free"));
+        merge_model_list(&mut models, &mut positions, pro, Some("pro"));
+
+        assert_eq!(models.len(), 3);
+        assert_eq!(models[0].resource_ids, ["free", "pro"]);
+        for model in &models[1..] {
+            let free = ready_account("free");
+            let mut pro = ready_account("pro");
+            assert_eq!(
+                select_model_resource(vec![free.clone(), pro.clone()], model, 0)
+                    .unwrap()
+                    .id,
+                "pro"
+            );
+            pro.state = ResourceState::Cooling {
+                retry_at_ms: Some(10),
+                message: None,
+            };
+            assert!(select_model_resource(vec![free, pro], model, 0).is_err());
+        }
+    }
 }
 
 fn oauth_random_secret() -> String {

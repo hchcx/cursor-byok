@@ -193,6 +193,7 @@ impl Store {
                 }],
             },
             runtime_event_id: None,
+            background_completions: Vec::new(),
         };
         let result_message = CanonicalMessage {
             message_id: format!("{}:{}:result", round_id, result.call_id),
@@ -207,6 +208,7 @@ impl Store {
                 provider_parts: Vec::new(),
             }),
             runtime_event_id: None,
+            background_completions: Vec::new(),
         };
         let checkpoint = Self::append_checkpoint_tx(
             &mut tx,

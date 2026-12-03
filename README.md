@@ -1,5 +1,3 @@
-## 👋Is Cursor getting too heavy?  ✨ **New from the same author** → [BaoCode](https://github.com/baocode-dev/baocode) — an awesome desktop GUI for Claude Code: polished, ultra-small, ultra-light.
-
 <div align="center">
 
 # cursor-byok
@@ -35,26 +33,35 @@ You can connect OpenAI- and Anthropic-compatible services, customize endpoints, 
 ## Features
 
 - **Bring your own model channels:** Configure your own API endpoint, credentials, and model IDs.
-- **Multiple API protocols:** Use OpenAI- and Anthropic-compatible APIs or a custom endpoint.
+- **Multiple API protocols:** Use OpenAI-compatible (Responses or Chat Completions), Anthropic Messages, or the native Gemini protocol.
 - **Model management:** Add, duplicate, edit, reorder, and batch-test multiple model configurations.
+- **Model catalog and plugins:** Connect accounts through built-in plugin providers and sync the models each account can actually call.
+- **Backup keys and concurrency:** Keep optional backup API keys per model and limit concurrency per key; backups are used when a retry follows a rejected or rate-limited key.
 - **Connection benchmarks:** Measure time to first token, generation speed, and inspect raw provider responses.
-- **Agent workflows:** Keep tool calling, Skills, MCP, and multi-turn conversations available.
+- **Agent workflows:** Keep tool calling, Skills, MCP, multi-turn conversations, and background tasks available.
 - **Session metrics:** Track token usage, cache hit rate, conversation turns, and estimated value.
 - **Cross-platform:** Run on macOS, Windows, and Linux.
+
+## What's New in 1.0.3
+
+- **Per-account model catalogs:** Model sync now queries every configured account and merges the results, so paid-only models are listed and calls only go to an account that reports that model.
+- **Plugin model management:** The model dialog saves changes and closes only after they succeed, and shows sync errors in place instead of silently failing.
+- **Background task results:** A completion notification without a model reuses the conversation's last model, progress-only notifications no longer fail the parent run, late results are picked up by the next run, and Task cards settle to a success, error, or cancelled state.
+- **Request diagnostics:** The calls page can opt in to local request metadata capture and compare the structure of two recorded calls. Bodies, keys, and full URLs are not stored.
+- **Model enable and auto-disable:** Models can be enabled or disabled, with the reason shown in the list.
 
 ## Quick Start
 
 1. Download the latest build for your platform from [GitHub Releases](https://github.com/leookun/cursor-byok/releases/latest).
 2. Launch cursor-byok, open **Model Settings**, and enter the endpoint, API key, and model ID.
 3. Test the model configuration. Once it passes, return to the dashboard and start the service.
-4. Test the model configuration. Once it passes, return to the dashboard and start the service.
-5. After upgrading Cursor or configuring a model for the first time, quit Cursor completely and restart it, then start a new conversation and select the configured model.
+4. After upgrading Cursor or configuring a model for the first time, quit Cursor completely and restart it, then start a new conversation and select the configured model.
 
 For complete installation steps, system configuration, and Frequently Asked Questions, see the [User Guide](https://docs.leokun.cn).
 
 ## Model Management
 
-Model configurations support both OpenAI and Anthropic API protocols. Each model channel can independently define its context window, maximum output tokens, reasoning effort, custom headers, and additional request parameters.
+Model configurations support OpenAI-compatible (Responses or Chat Completions), Anthropic Messages, and the native Gemini protocol. Each model channel can independently define its context window, maximum output tokens, reasoning effort, custom headers, and additional request parameters. Models can also carry optional backup API keys, a per-key concurrency limit, and an enable/auto-disable state.
 
 ![cursor-byok model settings](./images/en-model-1.png)
 
@@ -91,7 +98,7 @@ See the [release roadmap](https://github.com/leookun/cursor-byok/discussions/32)
 - [User Guide](https://docs.leokun.cn)
 - [GitHub Issues](https://github.com/leookun/cursor-byok/issues)
 - [Telegram community](https://t.me/cursor_byok)
-- QQ groups: `1095916242`, `1094411438`, `1095918002`, `1094419321`
+- QQ groups: `1087822011`
 
 
 

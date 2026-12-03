@@ -26,6 +26,7 @@ encoding_rs = "0.8"
 eventsource-stream = "0.2"
 futures-util = "0.3"
 hex = "0.4"
+httpdate = "1.0.3"
 hudsucker = { version = "0.25", features = ["http2"] }
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 include_dir = "0.7"

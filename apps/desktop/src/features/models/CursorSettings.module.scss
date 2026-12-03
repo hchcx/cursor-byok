@@ -219,6 +219,14 @@
   border-radius: 999px;
   font-size: type.$font-size-2xs;
 }
+.disabledBadge {
+  flex: 0 0 auto;
+  padding: 3px 7px;
+  color: var(--vscode-editorWarning-foreground, #cca700);
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: type.$font-size-2xs;
+}
 .modelCardTest {
   min-height: 31px;
   display: flex;
@@ -345,6 +353,33 @@
     color: var(--vscode-descriptionForeground);
     font-size: type.$font-size-xs;
   }
+}
+
+.backupKeysSummary {
+  color: var(--vscode-descriptionForeground);
+  font-size: type.$font-size-2xs;
+}
+.backupKeysInput {
+  width: 100%;
+  min-height: 74px;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, var(--vscode-sideBar-border));
+  border-radius: 5px;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: type.$font-size-xs;
+  line-height: 1.5;
+  resize: vertical;
+
+  &:focus {
+    outline: 1px solid var(--vscode-focusBorder);
+  }
+}
+.backupKeysHint {
+  color: var(--vscode-descriptionForeground);
+  font-size: type.$font-size-2xs;
 }
 
 @media (max-width: 720px) {

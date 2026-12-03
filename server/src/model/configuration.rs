@@ -1,6 +1,7 @@
 //! Defines model and provider configuration.
-use std::{fmt, str::FromStr};
+use std::{collections::HashSet, fmt, str::FromStr};
 
+use axum::http::HeaderValue;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -10,6 +11,10 @@ use crate::{Error, Result};
 pub const OPENAI_RESPONSES_ENDPOINT: &str = "/v1/responses";
 pub const OPENAI_CHAT_ENDPOINT: &str = "/v1/chat/completions";
 
+const MAX_BACKUP_API_KEYS: usize = 16;
+const MAX_BACKUP_API_KEY_BYTES: usize = 4096;
+const MAX_CONCURRENCY_PER_KEY: u32 = 1024;
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub enum ProviderType {
     #[serde(rename = "openai-chat")]
@@ -18,6 +23,8 @@ pub enum ProviderType {
     OpenAiResponses,
     #[serde(rename = "anthropic")]
     Anthropic,
+    #[serde(rename = "gemini")]
+    Gemini,
     /// 插件执行的调用;协议细节在插件内部,核心只按统一事件流记录。
     #[serde(rename = "plugin")]
     Plugin,
@@ -29,6 +36,7 @@ impl ProviderType {
             Self::OpenAiChat => "openai-chat",
             Self::OpenAiResponses => "openai-responses",
             Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
             Self::Plugin => "plugin",
         }
     }
@@ -48,6 +56,7 @@ impl FromStr for ProviderType {
             "openai-chat" => Ok(Self::OpenAiChat),
             "openai-responses" => Ok(Self::OpenAiResponses),
             "anthropic" => Ok(Self::Anthropic),
+            "gemini" => Ok(Self::Gemini),
             "plugin" => Ok(Self::Plugin),
             _ => Err(Error::Config(format!("unsupported provider type: {value}"))),
         }
@@ -59,6 +68,7 @@ impl FromStr for ProviderType {
 pub enum ModelType {
     OpenAi,
     Anthropic,
+    Gemini,
 }
 
 impl ModelType {
@@ -66,6 +76,7 @@ impl ModelType {
         match self {
             Self::OpenAi => "openai",
             Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
         }
     }
 }
@@ -77,6 +88,7 @@ impl FromStr for ModelType {
         match value {
             "openai" => Ok(Self::OpenAi),
             "anthropic" => Ok(Self::Anthropic),
+            "gemini" => Ok(Self::Gemini),
             _ => Err(Error::Config(format!("unsupported model type: {value}"))),
         }
     }
@@ -96,6 +108,16 @@ pub struct ModelConfigInput {
     #[serde(default)]
     pub use_full_url: bool,
     pub api_key: String,
+    /// 可选的备用 API 密钥列表。省略表示保留现有值（创建时默认为空），
+    /// 显式传入 `[]` 表示清空。
+    #[serde(default)]
+    pub backup_api_keys: Option<Vec<String>>,
+    /// 每把密钥允许的并发上限，0 表示不限。省略表示保留现有值（创建时默认为 0）。
+    #[serde(default)]
+    pub max_concurrency_per_key: Option<u32>,
+    /// 是否允许在用户主动模型测试得到确定性结果后自动停用；默认关闭。
+    #[serde(default)]
+    pub auto_disable: Option<bool>,
     pub tooltip_data: String,
     pub model_id: String,
     #[serde(default)]
@@ -122,17 +144,50 @@ pub struct ModelConfigInput {
     pub thinking_budget_tokens: Option<u64>,
 }
 
+impl ModelConfigInput {
+    /// 归一化后的输入所对应的实际供应商种类。
+    pub fn provider_type(&self) -> ProviderType {
+        provider_type_for(self.model_type, &self.openai_endpoint)
+    }
+
+    /// 归一化后的输入实际会被请求的 URL。
+    pub fn request_url(&self) -> Result<String> {
+        resolve_request_url(
+            self.model_type,
+            &self.base_url,
+            &self.openai_endpoint,
+            &self.model_id,
+            self.use_full_url,
+        )
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct ModelConfig {
     pub model_hash: String,
     pub sort_order: i64,
     pub display_name: String,
     pub group_name: Option<String>,
+    /// 序列化键名沿用历史接口的 `type`。
     #[serde(rename = "type")]
     pub model_type: ModelType,
     pub base_url: String,
     pub use_full_url: bool,
     pub api_key: String,
+    /// 只暴露备用密钥数量，绝不序列化密钥值。
+    #[serde(
+        rename = "backup_api_key_count",
+        serialize_with = "serialize_backup_api_key_count"
+    )]
+    pub(crate) backup_api_keys: BackupApiKeys,
+    pub max_concurrency_per_key: u32,
+    /// 模型是否可用。停用后不会出现在 Cursor/BYOK 可选目录，旧 ID 也会被拒绝调用。
+    pub enabled: bool,
+    /// 是否允许模型测试在确定性失败后自动停用。
+    pub auto_disable: bool,
+    /// 结构化停用原因（`invalid_api_key` / `model_not_found`），未停用时为 None。
+    pub disabled_reason: Option<String>,
+    pub disabled_at_ms: Option<i64>,
     pub tooltip_data: String,
     pub model_id: String,
     pub reasoning_effort: Option<String>,
@@ -152,15 +207,43 @@ pub struct ModelConfig {
     pub updated_at_ms: i64,
 }
 
+/// 备用 API 密钥列表。Debug 只输出数量，避免日志或 panic 信息泄漏密钥值。
+#[derive(Clone, Default)]
+pub struct BackupApiKeys(Vec<String>);
+
+impl BackupApiKeys {
+    pub(crate) fn from_strings(values: Vec<String>) -> Self {
+        Self(values)
+    }
+
+    pub(crate) fn as_slice(&self) -> &[String] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for BackupApiKeys {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("BackupApiKeys")
+            .field("count", &self.0.len())
+            .finish()
+    }
+}
+
+/// 备用密钥只输出数量，供前端展示“已配置几把备用密钥”。
+fn serialize_backup_api_key_count<S>(
+    keys: &BackupApiKeys,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    keys.as_slice().len().serialize(serializer)
+}
+
 impl ModelConfig {
     pub fn provider_type(&self) -> ProviderType {
-        match self.model_type {
-            ModelType::Anthropic => ProviderType::Anthropic,
-            ModelType::OpenAi if self.openai_endpoint == OPENAI_RESPONSES_ENDPOINT => {
-                ProviderType::OpenAiResponses
-            }
-            ModelType::OpenAi => ProviderType::OpenAiChat,
-        }
+        provider_type_for(self.model_type, &self.openai_endpoint)
     }
 
     pub fn request_url(&self) -> Result<String> {
@@ -168,14 +251,20 @@ impl ModelConfig {
             self.model_type,
             &self.base_url,
             &self.openai_endpoint,
+            &self.model_id,
             self.use_full_url,
         )
+    }
+
+    pub fn backup_api_keys(&self) -> &[String] {
+        self.backup_api_keys.as_slice()
     }
 
     pub fn max_output_tokens(&self) -> Option<u64> {
         match self.model_type {
             ModelType::OpenAi => self.max_completion_tokens,
             ModelType::Anthropic => self.anthropic_max_tokens.or(self.max_completion_tokens),
+            ModelType::Gemini => self.max_completion_tokens,
         }
     }
 
@@ -200,9 +289,21 @@ impl ModelConfig {
             model.reasoning.effort = match self.model_type {
                 ModelType::OpenAi => self.reasoning_effort.clone(),
                 ModelType::Anthropic => self.anthropic_thinking_effort.clone(),
+                ModelType::Gemini => self.reasoning_effort.clone(),
             };
         }
         model.reasoning.enabled |= model.reasoning.effort.is_some();
+    }
+}
+
+fn provider_type_for(model_type: ModelType, openai_endpoint: &str) -> ProviderType {
+    match model_type {
+        ModelType::Anthropic => ProviderType::Anthropic,
+        ModelType::Gemini => ProviderType::Gemini,
+        ModelType::OpenAi if openai_endpoint == OPENAI_RESPONSES_ENDPOINT => {
+            ProviderType::OpenAiResponses
+        }
+        ModelType::OpenAi => ProviderType::OpenAiChat,
     }
 }
 
@@ -216,6 +317,10 @@ pub fn normalize_model_input(input: &ModelConfigInput) -> Result<ModelConfigInpu
         .map(String::from);
     let base_url = normalize_request_url(&input.base_url)?;
     let api_key = required(&input.api_key, "model API key")?;
+    let backup_api_keys =
+        normalize_backup_api_keys(input.backup_api_keys.as_deref(), &api_key)?;
+    let max_concurrency_per_key =
+        normalize_max_concurrency_per_key(input.max_concurrency_per_key)?;
     let tooltip_data = required(&input.tooltip_data, "model tooltip")?;
     let model_id = required(&input.model_id, "model id")?;
     let reasoning_effort = normalize_effort(input.reasoning_effort.as_deref(), true)?;
@@ -228,10 +333,12 @@ pub fn normalize_model_input(input: &ModelConfigInput) -> Result<ModelConfigInpu
             .expect("Anthropic effort has a default"),
         ),
         ModelType::OpenAi => None,
+        ModelType::Gemini => None,
     };
     let openai_endpoint = match input.model_type {
         ModelType::OpenAi => normalize_openai_endpoint(&input.openai_endpoint)?,
         ModelType::Anthropic => String::new(),
+        ModelType::Gemini => String::new(),
     };
     validate_object(&input.openai_extra_params, "OpenAI extra params")?;
     validate_object(&input.anthropic_extra_params, "Anthropic extra params")?;
@@ -245,9 +352,12 @@ pub fn normalize_model_input(input: &ModelConfigInput) -> Result<ModelConfigInpu
         base_url,
         use_full_url: input.use_full_url,
         api_key,
+        backup_api_keys,
+        max_concurrency_per_key,
+        auto_disable: input.auto_disable,
         tooltip_data,
         model_id,
-        reasoning_effort: (input.model_type == ModelType::OpenAi)
+        reasoning_effort: matches!(input.model_type, ModelType::OpenAi | ModelType::Gemini)
             .then_some(reasoning_effort)
             .flatten(),
         openai_endpoint,
@@ -277,6 +387,7 @@ pub fn normalize_model_input(input: &ModelConfigInput) -> Result<ModelConfigInpu
         normalized.model_type,
         &normalized.base_url,
         &normalized.openai_endpoint,
+        &normalized.model_id,
         normalized.use_full_url,
     )?;
     Ok(normalized)
@@ -288,6 +399,7 @@ pub fn model_hash(input: &ModelConfigInput) -> Result<String> {
         normalized.model_type,
         &normalized.base_url,
         &normalized.openai_endpoint,
+        &normalized.model_id,
         normalized.use_full_url,
     )?;
     let mut parts = vec![
@@ -324,17 +436,41 @@ pub fn resolve_request_url(
     model_type: ModelType,
     base_url: &str,
     openai_endpoint: &str,
+    model_id: &str,
     use_full_url: bool,
 ) -> Result<String> {
     let base_url = normalize_request_url(base_url)?;
-    let endpoint = match model_type {
-        ModelType::OpenAi => normalize_openai_endpoint(openai_endpoint)?,
-        ModelType::Anthropic => "/v1/messages".into(),
-    };
     if use_full_url {
         return Ok(base_url);
     }
+    let endpoint = match model_type {
+        ModelType::OpenAi => normalize_openai_endpoint(openai_endpoint)?,
+        ModelType::Anthropic => "/v1/messages".into(),
+        ModelType::Gemini => return resolve_gemini_request_url(&base_url, model_id),
+    };
     append_standard_endpoint(&base_url, &endpoint)
+}
+
+/// Gemini 的流式端点把模型名放在路径里，并要求 `alt=sse`。
+/// 不能用 `append_standard_endpoint`：`?alt=sse` 会被当成路径编码。
+fn resolve_gemini_request_url(base_url: &str, model_id: &str) -> Result<String> {
+    let mut url = Url::parse(base_url)
+        .map_err(|error| Error::Config(format!("invalid model server URL: {error}")))?;
+    let base_path = url.path().trim_end_matches('/');
+    let base_path = base_path
+        .strip_suffix("/v1beta")
+        .or_else(|| base_path.strip_suffix("/v1"))
+        .unwrap_or(base_path);
+    let model_id = model_id.trim();
+    let model_id = model_id.strip_prefix("models/").unwrap_or(model_id);
+    if model_id.is_empty() {
+        return Err(Error::Config("Gemini model id is required".into()));
+    }
+    url.set_path(&format!(
+        "{base_path}/v1beta/models/{model_id}:streamGenerateContent"
+    ));
+    url.set_query(Some("alt=sse"));
+    normalize_request_url(url.as_str())
 }
 
 fn append_standard_endpoint(base_url: &str, endpoint: &str) -> Result<String> {
@@ -362,7 +498,8 @@ fn has_trailing_version(path: &str) -> bool {
 pub fn is_sensitive_header(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "authorization" | "proxy-authorization" | "x-api-key" | "api-key" | "cookie" | "set-cookie"
+        "authorization" | "proxy-authorization" | "x-api-key" | "api-key" | "x-goog-api-key"
+            | "cookie" | "set-cookie"
     )
 }
 
@@ -426,6 +563,51 @@ fn validate_headers(value: &serde_json::Value) -> Result<()> {
     Ok(())
 }
 
+fn normalize_backup_api_keys(
+    values: Option<&[String]>,
+    primary: &str,
+) -> Result<Option<Vec<String>>> {
+    let Some(values) = values else {
+        return Ok(None);
+    };
+    let mut normalized = Vec::with_capacity(values.len());
+    let mut seen = HashSet::with_capacity(values.len());
+    for value in values {
+        let value = value.trim();
+        if value.is_empty() || value == primary || !seen.insert(value) {
+            continue;
+        }
+        if normalized.len() >= MAX_BACKUP_API_KEYS {
+            return Err(Error::Config(format!(
+                "a model can have at most {MAX_BACKUP_API_KEYS} backup API keys"
+            )));
+        }
+        validate_backup_api_key(value)?;
+        normalized.push(value.to_owned());
+    }
+    Ok(Some(normalized))
+}
+
+fn validate_backup_api_key(value: &str) -> Result<()> {
+    if value.len() > MAX_BACKUP_API_KEY_BYTES {
+        return Err(Error::Config(format!(
+            "each backup API key must be at most {MAX_BACKUP_API_KEY_BYTES} bytes"
+        )));
+    }
+    HeaderValue::from_str(value)
+        .map(|_| ())
+        .map_err(|_| Error::Config("backup API key is not a valid HTTP header value".into()))
+}
+
+fn normalize_max_concurrency_per_key(value: Option<u32>) -> Result<Option<u32>> {
+    match value {
+        Some(value) if value > MAX_CONCURRENCY_PER_KEY => Err(Error::Config(format!(
+            "max concurrency per key must be between 0 and {MAX_CONCURRENCY_PER_KEY}"
+        ))),
+        value => Ok(value),
+    }
+}
+
 fn empty_object() -> serde_json::Value {
     serde_json::json!({})
 }
@@ -433,6 +615,81 @@ fn empty_object() -> serde_json::Value {
 fn empty_object_ref() -> &'static serde_json::Value {
     static EMPTY: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
     EMPTY.get_or_init(empty_object)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gemini_request_url_appends_stream_endpoint_with_alt_sse() {
+        let url = resolve_request_url(
+            ModelType::Gemini,
+            "https://generativelanguage.googleapis.com",
+            "",
+            "gemini-3-pro-preview",
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            url,
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-preview:streamGenerateContent?alt=sse"
+        );
+    }
+
+    #[test]
+    fn gemini_request_url_preserves_proxy_path_and_normalizes_version() {
+        // 编程套餐常把 API 挂在子路径下；只替换末尾的版本段和模型段。
+        let url = resolve_request_url(
+            ModelType::Gemini,
+            "https://proxy.example/api/gemini/v1beta/",
+            "",
+            "models/gemini-3-flash-preview",
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            url,
+            "https://proxy.example/api/gemini/v1beta/models/gemini-3-flash-preview:streamGenerateContent?alt=sse"
+        );
+    }
+
+    #[test]
+    fn gemini_request_url_requires_a_model_id() {
+        let error = resolve_request_url(
+            ModelType::Gemini,
+            "https://generativelanguage.googleapis.com",
+            "",
+            "   ",
+            false,
+        )
+        .unwrap_err();
+        assert!(matches!(error, Error::Config(_)));
+    }
+
+    #[test]
+    fn gemini_full_request_url_is_used_verbatim() {
+        let url = resolve_request_url(
+            ModelType::Gemini,
+            "https://proxy.example/custom/gemini:streamGenerateContent?alt=sse",
+            "",
+            "ignored-model",
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            url,
+            "https://proxy.example/custom/gemini:streamGenerateContent?alt=sse"
+        );
+    }
+
+    #[test]
+    fn gemini_model_type_round_trips_through_serde_and_display() {
+        assert_eq!(ModelType::from_str("gemini").unwrap(), ModelType::Gemini);
+        assert_eq!(ModelType::Gemini.as_str(), "gemini");
+        let json = serde_json::to_value(ModelType::Gemini).unwrap();
+        assert_eq!(json, serde_json::json!("gemini"));
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]

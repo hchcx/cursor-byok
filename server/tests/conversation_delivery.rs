@@ -13,7 +13,7 @@ use cursor_server::{
         protocol::proto::agent::v1 as pb,
         TransportCommand, TransportHandle, TransportRegistry,
     },
-    model::{ContentPart, MessageContent, ProjectedContent, Role},
+    model::{ContentPart, MessageContent, NewLlmCall, ProjectedContent, ProviderType, Role},
     provider::{FinishReason, ModelEvent},
 };
 use prost::Message;
@@ -37,19 +37,65 @@ async fn background_subagent_completion_starts_a_simulated_parent_turn() {
         Arc::new(provider.clone()),
         PromptCompiler::new(assets),
     );
+    store
+        .start_llm_call(&NewLlmCall {
+            call_id: "prior-call".into(),
+            run_id: "prior-run".into(),
+            conversation_id: "parent-conversation".into(),
+            provider_call_index: 0,
+            model_hash: "test-model".into(),
+            model_id: "test-model".into(),
+            display_name: "Test model".into(),
+            provider_type: ProviderType::Plugin,
+            provider_url: "plugin://test".into(),
+            request_type: ProviderType::Plugin,
+            request_url: "plugin://test".into(),
+            reasoning_effort: None,
+            fast: false,
+            message_count: 0,
+            tool_count: 0,
+            detailed: false,
+        })
+        .await
+        .unwrap();
     let handle = registry.get_or_create("completion-request").await.unwrap();
-    let (checkpoint, blobs) = drive_completion(
-        &handle,
-        completion_run(
-            "child-id",
-            "reusable-parent-run",
-            pb::ConversationStateStructure {
-                mode: Some(pb::AgentMode::Multitask as i32),
-                ..Default::default()
-            },
-        ),
-    )
-    .await;
+    let mut message = completion_run(
+        "child-id",
+        "reusable-parent-run",
+        pb::ConversationStateStructure {
+            mode: Some(pb::AgentMode::Multitask as i32),
+            subagent_runs_by_parent_tool_call_id: [(
+                "task-call".into(),
+                pb::SubagentRunState {
+                    parent_tool_call_id: "task-call".into(),
+                    subagent_id: Some("child-id".into()),
+                    status: pb::SubagentRunStatus::Backgrounded as i32,
+                    transcript_path: Some("original-transcript".into()),
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        },
+    );
+    let Some(pb::agent_client_message::Message::RunRequest(request)) = message.message.as_mut()
+    else {
+        unreachable!()
+    };
+    request.requested_model = None;
+    let (checkpoint, blobs) = drive_completion(&handle, message).await;
+    let task = &checkpoint.subagent_runs_by_parent_tool_call_id["task-call"];
+    assert_eq!(task.status, pb::SubagentRunStatus::Success as i32);
+    assert_eq!(
+        task.completion_reason,
+        Some(pb::BackgroundTaskCompletionReason::TaskFinished as i32)
+    );
+    assert!(task.completed_timestamp_ms.is_some());
+    assert_eq!(task.detail.as_deref(), Some("child result"));
+    assert_eq!(task.output_path.as_deref(), Some("/tmp/child.jsonl"));
+    assert_eq!(task.transcript_path.as_deref(), Some("original-transcript"));
+    assert_eq!(provider.requests()[0].model.model_id, "test-model");
 
     let requests = provider.requests();
     assert_eq!(requests.len(), 1);
@@ -170,6 +216,34 @@ async fn background_completion_joins_the_active_run_instead_of_replacing_it() {
         tokio::task::yield_now().await;
     }
 
+    let mut progress = completion_run("progress-only", "progress", Default::default());
+    let Some(pb::agent_client_message::Message::RunRequest(request)) = progress.message.take()
+    else {
+        unreachable!()
+    };
+    let mut action = request.action.unwrap();
+    let Some(pb::conversation_action::Action::BackgroundTaskCompletionAction(completion)) =
+        action.action.as_mut()
+    else {
+        unreachable!()
+    };
+    completion.completions[0].reason = pb::BackgroundTaskCompletionReason::TaskProgress as i32;
+    let progress_handle = registry.get_or_create("progress-request").await.unwrap();
+    drive_forwarded_completion(
+        &progress_handle,
+        pb::AgentClientMessage {
+            message: Some(pb::agent_client_message::Message::RunRequest(
+                pb::AgentRunRequest {
+                    action: Some(action),
+                    conversation_id: Some("parent-conversation".into()),
+                    ..Default::default()
+                },
+            )),
+        },
+    )
+    .await;
+    assert_eq!(provider.requests().len(), 1);
+
     let second = registry.get_or_create("active-completion-2").await.unwrap();
     let second_run = tokio::spawn(async move {
         drive_forwarded_completion(
@@ -193,6 +267,7 @@ async fn background_completion_joins_the_active_run_instead_of_replacing_it() {
     assert!(history.contains("child-1"));
     assert!(history.contains("first response"));
     assert!(history.contains("child-2"));
+    assert!(!history.contains("progress-only"));
     let statuses: Vec<String> = sqlx::query_scalar(
         "SELECT status FROM runs WHERE conversation_id = 'parent-conversation' ORDER BY created_at_ms",
     )
@@ -345,9 +420,62 @@ async fn background_shell_completion_wakes_the_parent_with_the_captured_notifica
     assert_eq!(metadata.task_id.as_deref(), Some("977679"));
 }
 
+#[tokio::test]
+async fn closing_parent_consumes_background_completion_in_the_next_generation() {
+    let (_directory, store) = fixtures::temp_store().await;
+    let provider = fake_provider::FakeProvider::default();
+    provider.push(stop_response("first", "parent finished"));
+    provider.push(stop_response("second", "processed late result"));
+    let assets =
+        PromptAssets::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("prompt/cursor"))
+            .unwrap();
+    let registry = TransportRegistry::new(
+        store,
+        Arc::new(provider.clone()),
+        PromptCompiler::new(assets),
+    );
+    let handle = registry.get_or_create("closing-parent").await.unwrap();
+    let mut late = completion_run("late-child", "unused", Default::default());
+    let Some(pb::agent_client_message::Message::RunRequest(request)) = late.message.take() else {
+        unreachable!()
+    };
+    late.message = request
+        .action
+        .map(pb::agent_client_message::Message::ConversationAction);
+    drive_completion_with_late_action(
+        &handle,
+        completion_run("first-child", "first-run", Default::default()),
+        Some((&provider, late)),
+    )
+    .await;
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    let history = serde_json::to_string(&requests[1].history).unwrap();
+    assert!(history.contains("parent finished"));
+    assert_eq!(
+        requests[1]
+            .history
+            .iter()
+            .filter(|message| {
+                message.message_id ==
+        "runtime:background-completed:BACKGROUND_TASK_KIND_SUBAGENT:late-child:task-call"
+            })
+            .count(),
+        1
+    );
+}
+
 async fn drive_completion(
     handle: &TransportHandle,
     message: pb::AgentClientMessage,
+) -> (pb::ConversationStateStructure, HashMap<Vec<u8>, Vec<u8>>) {
+    drive_completion_with_late_action(handle, message, None).await
+}
+
+async fn drive_completion_with_late_action(
+    handle: &TransportHandle,
+    message: pb::AgentClientMessage,
+    mut late: Option<(&fake_provider::FakeProvider, pb::AgentClientMessage)>,
 ) -> (pb::ConversationStateStructure, HashMap<Vec<u8>, Vec<u8>>) {
     let mut output = handle.subscribe();
     handle
@@ -368,6 +496,7 @@ async fn drive_completion(
             .unwrap();
         let (flags, payload) = connect::decode_frames(&frame).unwrap().pop().unwrap();
         if flags & connect::END_STREAM_FLAG != 0 {
+            assert_eq!(payload.as_ref(), b"{}");
             break;
         }
         let server = pb::AgentServerMessage::decode(payload).unwrap();
@@ -431,6 +560,22 @@ async fn drive_completion(
                 append_seqno += 1;
             }
             Some(pb::agent_server_message::Message::KvServerMessage(kv)) => {
+                // The initial checkpoint barrier runs before the provider. For this
+                // no-tool response the next blob is part of the finalizing barrier.
+                if late
+                    .as_ref()
+                    .is_some_and(|(provider, _)| !provider.requests().is_empty())
+                {
+                    let (_, message) = late.take().unwrap();
+                    handle
+                        .command(TransportCommand::Append {
+                            seqno: append_seqno,
+                            message: Box::new(message),
+                        })
+                        .await
+                        .unwrap();
+                    append_seqno += 1;
+                }
                 if let Some(pb::kv_server_message::Message::SetBlobArgs(set)) = &kv.message {
                     blobs.insert(set.blob_id.clone(), set.blob_data.clone());
                 }
@@ -569,6 +714,7 @@ fn completion_run_with_detail(
                     action: Some(
                         pb::conversation_action::Action::BackgroundTaskCompletionAction(
                             pb::BackgroundTaskCompletionAction {
+                                request_context: None,
                                 completions: vec![pb::BackgroundTaskCompletion {
                                     task_id: child_id.into(),
                                     kind: pb::BackgroundTaskKind::Subagent as i32,
@@ -609,6 +755,7 @@ fn shell_completion_run(
                     action: Some(
                         pb::conversation_action::Action::BackgroundTaskCompletionAction(
                             pb::BackgroundTaskCompletionAction {
+                                request_context: None,
                                 completions: vec![pb::BackgroundTaskCompletion {
                                     task_id: "977679".into(),
                                     kind: pb::BackgroundTaskKind::Shell as i32,

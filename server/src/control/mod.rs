@@ -139,8 +139,17 @@ pub fn api_router(service: ControlService) -> Router {
             "/__byok-api__/api/models/{model_hash}/test/{test_id}",
             post(models::test).delete(models::cancel),
         )
+        .route(
+            "/__byok-api__/api/models/{model_hash}/enabled",
+            put(models::set_enabled),
+        )
         .route("/__byok-api__/api/llm-calls", get(calls::list))
+        .route("/__byok-api__/api/llm-calls/compare", get(calls::compare))
         .route("/__byok-api__/api/llm-calls/{call_id}", get(calls::detail))
+        .route(
+            "/__byok-api__/api/proxy-diagnostics",
+            get(calls::proxy_diagnostics).put(calls::set_proxy_diagnostics),
+        )
         .route("/__byok-api__/api/plugins", get(plugins::list))
         .route(
             "/__byok-api__/api/plugins/runtime",

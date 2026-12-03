@@ -15,13 +15,15 @@ use crate::{
 
 use super::{
     normalize::NormalizedProvider, recorder::CancelOnDrop, AnthropicProvider, CallRecorder,
-    OpenAiChatProvider, OpenAiResponsesProvider, Provider, ProviderStream,
+    GeminiProvider, KeyLease, ModelKeyPool, OpenAiChatProvider, OpenAiResponsesProvider, Provider,
+    ProviderStream,
 };
 
 pub struct ProviderRouter {
     store: Store,
     plugins: PluginRegistry,
     clients: crate::network::NetworkClients,
+    key_pool: ModelKeyPool,
     request_timeout: Duration,
     stream_idle_timeout: Duration,
 }
@@ -31,6 +33,7 @@ impl ProviderRouter {
         store: Store,
         plugins: PluginRegistry,
         clients: crate::network::NetworkClients,
+        key_pool: ModelKeyPool,
         request_timeout: Duration,
         stream_idle_timeout: Duration,
     ) -> Self {
@@ -38,6 +41,7 @@ impl ProviderRouter {
             store,
             plugins,
             clients,
+            key_pool,
             request_timeout,
             stream_idle_timeout,
         }
@@ -53,13 +57,14 @@ impl Provider for ProviderRouter {
         let store = self.store.clone();
         let plugins = self.plugins.clone();
         let clients = self.clients.clone();
+        let key_pool = self.key_pool.clone();
         let request_timeout = self.request_timeout;
         let stream_idle_timeout = self.stream_idle_timeout;
         Box::pin(try_stream! {
             let selected = invocation.request.model.model_id.clone();
             // 两条分支只负责装配 Recorder 与 Provider 流;
             // 事件消费(空闲超时看门狗、记录、错误规范化)对两者完全一致。
-            let (recorder, _cancel_on_drop, mut stream): (CallRecorder, CancelOnDrop, ProviderStream) =
+            let (recorder, _cancel_on_drop, key_lease, mut stream): (CallRecorder, CancelOnDrop, Option<KeyLease>, ProviderStream) =
                 if selected.starts_with(ADAPTER_ID_PREFIX) {
                     // 插件模型与内置模型走完全相同的流程:资源选择与将来的
                     // 负载均衡都在插件 Provider 内部。
@@ -75,10 +80,19 @@ impl Provider for ProviderRouter {
                         registry: plugins.clone(),
                         recorder: recorder.clone(),
                     })));
-                    (recorder, guard, provider.stream(routed, cancellation.clone()))
+                    (recorder, guard, None, provider.stream(routed, cancellation.clone()))
                 } else {
                     let mut routed = invocation.clone();
                     let model = store.model(&selected).await?.ok_or_else(|| Error::Provider(format!("unknown model: {selected}")))?;
+                    if !model.enabled {
+                        Err(Error::Provider(format!("model {selected} is disabled")))?;
+                    }
+                    let Some(lease) = key_pool
+                        .acquire(&model, Some(&invocation.conversation_id), &cancellation)
+                        .await?
+                    else {
+                        return;
+                    };
                     let provider_type = model.provider_type();
                     let request_url = model.request_url()?;
                     model.configure(&mut routed.request.model);
@@ -90,25 +104,33 @@ impl Provider for ProviderRouter {
                     routed.request.model.model_id = model.model_id.clone();
                     let recorder = start_recorder(&store, &invocation, &model.model_hash, &model.display_name, provider_type, &request_url, &model.model_id).await?;
                     let guard = recorder.cancel_on_drop();
+                    let mut headers = if model.custom_headers_enabled {
+                        custom_headers(&model.custom_headers, &invocation.conversation_id)?
+                    } else {
+                        reqwest::header::HeaderMap::new()
+                    };
+                    // Managed keys supply the protocol's credential, as in native forwarding.
+                    if lease.is_managed() {
+                        if provider_type == ProviderType::Anthropic {
+                            headers.remove("x-api-key");
+                        } else if provider_type == ProviderType::Gemini {
+                            headers.remove("x-goog-api-key");
+                        } else {
+                            headers.remove(reqwest::header::AUTHORIZATION);
+                        }
+                    }
                     let config = ProviderConfig {
                         kind: provider_kind(provider_type),
                         request_url,
-                        api_key: model.api_key.clone(),
-                        custom_headers: if model.custom_headers_enabled {
-                            custom_headers(
-                                &model.custom_headers,
-                                &invocation.conversation_id,
-                            )?
-                        } else {
-                            reqwest::header::HeaderMap::new()
-                        },
+                        api_key: lease.api_key().to_owned(),
+                        custom_headers: headers,
                         max_output_tokens: model.max_output_tokens(),
                         request_timeout,
                         allowed_body_fields: None,
                     };
                     let client = clients.provider_client(request_timeout).await?;
                     let provider = build_observed(&config, recorder.clone(), client)?;
-                    (recorder, guard, provider.stream(routed, cancellation.clone()))
+                    (recorder, guard, Some(lease), provider.stream(routed, cancellation.clone()))
                 };
 
             let stream_started = std::time::Instant::now();
@@ -120,6 +142,7 @@ impl Provider for ProviderRouter {
             );
             let mut last_event_time = std::time::Instant::now();
             let mut event_count: u64 = 0;
+            let mut completed = false;
             loop {
                 let event = match next_provider_event(&mut stream, stream_idle_timeout).await {
                     Ok(Some(event)) => event,
@@ -153,11 +176,20 @@ impl Provider for ProviderRouter {
                             );
                         }
                         recorder.event(&event).await?;
+                        completed |= matches!(&event, super::ModelEvent::Done(_));
                         last_event_time = now;
                         yield event;
                     }
                     Err(error) => {
                         let error = normalize_provider_stream_error(error, request_timeout);
+                        let error = if let Some(lease) = &key_lease {
+                            if let Error::ProviderRateLimited { retry_after, .. } = &error {
+                                lease.rate_limited(*retry_after);
+                            }
+                            lease.redact_error(error)
+                        } else {
+                            error
+                        };
                         tracing::debug!(
                             error = %error,
                             elapsed_ms,
@@ -171,6 +203,11 @@ impl Provider for ProviderRouter {
                 }
             }
             finish_stream(&recorder, &cancellation).await?;
+            if completed && !cancellation.is_cancelled() {
+                if let Some(lease) = &key_lease {
+                    lease.succeeded();
+                }
+            }
         })
     }
 }
@@ -261,6 +298,7 @@ fn provider_kind(provider_type: ProviderType) -> ProviderKind {
         ProviderType::OpenAiChat => ProviderKind::OpenAiChat,
         ProviderType::OpenAiResponses => ProviderKind::OpenAiResponses,
         ProviderType::Anthropic => ProviderKind::Anthropic,
+        ProviderType::Gemini => ProviderKind::Gemini,
         // 内置模型的 provider_type 只来自 ModelType,不可能是插件。
         ProviderType::Plugin => unreachable!("plugin models never use built-in provider configs"),
     }
@@ -362,6 +400,9 @@ fn build_inner(
         }
         ProviderKind::Anthropic => {
             Arc::new(AnthropicProvider::new(client, config.clone()).with_recorder(recorder))
+        }
+        ProviderKind::Gemini => {
+            Arc::new(GeminiProvider::new(client, config.clone()).with_recorder(recorder))
         }
     };
     Ok(Arc::new(NormalizedProvider::new(provider)))

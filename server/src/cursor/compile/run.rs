@@ -1,6 +1,7 @@
 //! Compiles an AgentRunRequest into a PreparedRun.
 use std::collections::BTreeMap;
 
+use prost::Message;
 use uuid::Uuid;
 
 use crate::{
@@ -43,6 +44,10 @@ pub struct CursorRunContext {
     pub checkpoint_prompt: PromptSpec,
     pub compacting: bool,
     pub background_completion: bool,
+    /// The request context hydrated for this run's start. Runtime completion
+    /// dispatch reuses it so mid-run background messages share the same
+    /// timestamp environment as the run that owns the conversation.
+    pub request_context: pb::RequestContext,
 }
 
 pub(crate) struct PrepareDependencies<'a> {
@@ -52,6 +57,7 @@ pub(crate) struct PrepareDependencies<'a> {
     pub blob_sync: &'a BlobSynchronizer,
     pub context_sync: &'a RequestContextSynchronizer,
     pub local_rules_dir: Option<&'a std::path::Path>,
+    pub local_tasks_enabled: bool,
 }
 
 pub(crate) async fn prepare(
@@ -66,6 +72,7 @@ pub(crate) async fn prepare(
         blob_sync,
         context_sync,
         local_rules_dir,
+        local_tasks_enabled,
     } = dependencies;
     checkpoint
         .import_prefetched(&request.pre_fetched_blobs)
@@ -78,11 +85,23 @@ pub(crate) async fn prepare(
     );
     let run_id = execution_run_id(request_id);
     let mut base_messages = if request.conversation_state.is_some() {
-        Some(
-            checkpoint
-                .hydrate_messages(request.conversation_state.as_ref())
-                .await?,
-        )
+        let mut messages = checkpoint
+            .hydrate_messages(request.conversation_state.as_ref())
+            .await?;
+        for message in &mut messages {
+            if message
+                .runtime_event_id
+                .as_deref()
+                .is_some_and(|id| id.starts_with("background-completed:"))
+            {
+                if let Some(stored) = store.message(&conversation_id, &message.message_id).await? {
+                    if stored.content == message.content {
+                        message.background_completions = stored.background_completions;
+                    }
+                }
+            }
+        }
+        Some(messages)
     } else {
         None
     };
@@ -139,7 +158,34 @@ pub(crate) async fn prepare(
     } else {
         mode_from_proto(mode_number)?
     };
-    let mut model = model::requested_model(request)?;
+    // Cursor 3.32.24 starts a background completion on a fresh request without
+    // repeating `requested_model`. Reuse the model this conversation last ran
+    // instead of guessing one; the stored identity is the same model the
+    // original Run selected.
+    let mut model = match model::requested_model(request) {
+        Ok(model) => model,
+        Err(error)
+            if background_completion
+                && request.requested_model.is_none()
+                && request
+                    .model_details
+                    .as_ref()
+                    .is_none_or(|details| details.model_id.is_empty()) =>
+        {
+            let Some(model_id) = store
+                .latest_conversation_model(conversation_id.as_str())
+                .await?
+            else {
+                return Err(error);
+            };
+            tracing::debug!(
+                %model_id,
+                "reusing the conversation's last model for a background completion"
+            );
+            crate::model::ModelSpec::new(model_id)
+        }
+        Err(error) => return Err(error),
+    };
     if let Some(configured_model) = store.model(&model.model_id).await? {
         configured_model.configure(&mut model);
     }
@@ -161,6 +207,34 @@ pub(crate) async fn prepare(
     )?;
     if subagents_disabled {
         checkpoint_prompt.tools.retain(|tool| tool.name != "Task");
+    }
+    let local_tasks_enabled = local_tasks_enabled
+        && matches!(checkpoint_mode, Mode::Multitask)
+        && !subagents_disabled
+        && !compacting;
+    if local_tasks_enabled {
+        if let Some(task) = checkpoint_prompt
+            .tools
+            .iter_mut()
+            .find(|tool| tool.name == "Task")
+        {
+            if let Some(properties) = task
+                .parameters
+                .get_mut("properties")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                properties.insert("executor".into(), serde_json::json!({
+                    "type": "string",
+                    "enum": ["cursor", "local"],
+                    "description": "Use cursor (default) for normal Cursor subagents. Use local only for independent text analysis: include all needed context in the prompt, omit resume and file attachments, and set run_in_background=false. Local Tasks have no tools, filesystem, shell, MCP or nested tasks, and complete in the current tool round."
+                }));
+                checkpoint_prompt.instructions.push_str(
+                    "\n\nTask calls using executor=local are an exception to Multitask's background instruction. \
+                     Include all required text in the prompt and set run_in_background=false. \
+                     Use the default Cursor executor when a task needs workspace access or tools.",
+                );
+            }
+        }
     }
     let prompt = if compacting {
         compiler.prompt_spec(Mode::Compaction, &model, &[], false)?
@@ -245,7 +319,7 @@ pub(crate) async fn prepare(
     } else {
         match (turn_user.clone(), event_id) {
             (Some(mut user), Some(event_id)) if background_completion => {
-                let (message, text) = match existing_runtime {
+                let (mut message, text) = match existing_runtime {
                     Some(message) => {
                         let text = runtime_message_text(&message)?;
                         (message, text)
@@ -261,6 +335,15 @@ pub(crate) async fn prepare(
                         .await?
                     }
                 };
+                if let Some(pb::conversation_action::Action::BackgroundTaskCompletionAction(
+                    action,
+                )) = request
+                    .action
+                    .as_ref()
+                    .and_then(|action| action.action.as_ref())
+                {
+                    message.background_completions = action.encode_to_vec();
+                }
                 user.text = text;
                 turn_user = Some(user);
                 vec![message]
@@ -320,7 +403,7 @@ pub(crate) async fn prepare(
         };
         RunAction::Resume { pending_tool_round }
     };
-    let exec = exec_context(
+    let mut exec = exec_context(
         request,
         &request_context,
         &conversation_id,
@@ -328,6 +411,7 @@ pub(crate) async fn prepare(
         subagents_disabled,
         &subagent_model_overrides,
     );
+    exec.local_task_run_id = local_tasks_enabled.then(|| run_id.to_string());
     Ok((
         PreparedRun {
             run_id,
@@ -352,6 +436,7 @@ pub(crate) async fn prepare(
             checkpoint_prompt,
             compacting,
             background_completion,
+            request_context,
         },
     ))
 }
@@ -474,7 +559,8 @@ fn action(request: &pb::AgentRunRequest) -> Result<ActionProjection> {
             })
         }
         pb::conversation_action::Action::BackgroundTaskCompletionAction(action) => {
-            let projection = insert_messages::project(action, mode)?;
+            let projection = insert_messages::project(action, mode)
+                .ok_or_else(|| Error::Protocol("no terminal background task to run".into()))?;
             let event_id = projection.turn_user.message_id.clone();
             Ok(ActionProjection {
                 mode,
@@ -512,6 +598,30 @@ fn action(request: &pb::AgentRunRequest) -> Result<ActionProjection> {
 }
 
 fn execute_plan(action: &pb::ExecutePlanAction) -> Result<ActionProjection> {
+    let projection = plan_projection(action)?;
+    Ok(ActionProjection {
+        mode: projection.mode,
+        turn_user: Some(projection.user),
+        action_context: projection.context,
+        event_id: Some(projection.event_id),
+        input_id: None,
+        starts_turn: true,
+        compacting: false,
+        background_completion: false,
+    })
+}
+
+/// The plan a user approved in Plan mode. Both the run-starting path and the
+/// active-run runtime dispatcher project the same approved plan so the event
+/// identity stays stable across delivery channels.
+pub(crate) struct PlanProjection {
+    pub mode: i32,
+    pub user: pb::UserMessage,
+    pub context: String,
+    pub event_id: String,
+}
+
+pub(crate) fn plan_projection(action: &pb::ExecutePlanAction) -> Result<PlanProjection> {
     let plan = action
         .plan_file_content
         .as_deref()
@@ -523,7 +633,7 @@ fn execute_plan(action: &pb::ExecutePlanAction) -> Result<ActionProjection> {
         .as_deref()
         .or(action.plan_file_path.as_deref())
         .filter(|source| !source.is_empty());
-    let action_context = match source {
+    let context = match source {
         Some(source) => {
             format!("<approved_plan>\n<plan_file>{source}</plan_file>\n{plan}\n</approved_plan>")
         }
@@ -542,21 +652,87 @@ fn execute_plan(action: &pb::ExecutePlanAction) -> Result<ActionProjection> {
     )
     .to_base64();
     let event_id = format!("execute-plan:{identity}");
-    Ok(ActionProjection {
+    Ok(PlanProjection {
         mode: action.execution_mode,
-        turn_user: Some(pb::UserMessage {
+        user: pb::UserMessage {
             text: "Execute the approved plan.".into(),
             message_id: event_id.clone(),
             mode: action.execution_mode,
             ..Default::default()
-        }),
-        action_context,
-        event_id: Some(event_id),
-        input_id: None,
-        starts_turn: true,
-        compacting: false,
-        background_completion: false,
+        },
+        context,
+        event_id,
     })
+}
+
+/// Compiles an approved plan for delivery into an already running Run. Reuses
+/// the same projection and the same runtime message format as the user-message
+/// path instead of introducing a separate plan payload.
+pub(crate) async fn compile_execute_plan(
+    projection: PlanProjection,
+    request_context: &pb::RequestContext,
+    compiler: &PromptCompiler,
+    blobs: &BlobSynchronizer,
+) -> Result<CanonicalMessage> {
+    let message = break_messages::compile(
+        projection.event_id.clone(),
+        mode_from_proto(projection.mode)?,
+        &projection.user,
+        request_context,
+        &projection.context,
+        compiler,
+        blobs,
+    )
+    .await?;
+    Ok(message)
+}
+
+/// The stable identity and payload of a background completion. The identity is
+/// shared by the run-starting path and the active-run dispatcher so both agree
+/// on one `runtime:` message.
+pub(crate) struct BackgroundCompletionProjection {
+    pub event_id: String,
+    pub user: pb::UserMessage,
+    pub context: String,
+    pub request_context: Option<pb::RequestContext>,
+    pub completions: Vec<u8>,
+}
+
+pub(crate) fn background_completion_projection(
+    action: &pb::BackgroundTaskCompletionAction,
+    mode: i32,
+) -> Option<BackgroundCompletionProjection> {
+    let projection = insert_messages::project(action, mode)?;
+    Some(BackgroundCompletionProjection {
+        event_id: projection.turn_user.message_id.clone(),
+        user: projection.turn_user,
+        context: projection.context,
+        request_context: action.request_context.clone(),
+        completions: action.encode_to_vec(),
+    })
+}
+
+/// Compiles a background task completion for delivery into an already running
+/// Run. Uses the same stable event identity and `compile_background` format as
+/// the run-starting path, so the checkpoint append dedupes across both.
+pub(crate) async fn compile_background_completion(
+    projection: BackgroundCompletionProjection,
+    request_context: &pb::RequestContext,
+    blobs: &BlobSynchronizer,
+) -> Result<CanonicalMessage> {
+    let BackgroundCompletionProjection {
+        event_id,
+        user,
+        context,
+        request_context: completion_context,
+        completions,
+    } = projection;
+    let request_context = completion_context.as_ref().unwrap_or(request_context);
+    let (mut message, _) =
+        break_messages::compile_background(event_id, &user, request_context, &context, blobs)
+            .await?;
+    message.background_completions = completions;
+    Ok(message)
 }
 
 pub(super) fn mode_from_proto(mode: i32) -> Result<Mode> {
@@ -600,6 +776,7 @@ fn exec_context(
             .clone()
             .unwrap_or_else(|| conversation_id.to_string()),
         default_subagent_model: model_id.into(),
+        local_task_run_id: None,
         subagent_model,
         allow_subagents: request.subagent_type_name.is_none() && !subagents_disabled,
         subagents_disabled,

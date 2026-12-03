@@ -14,8 +14,13 @@ use cursor_server::{
         proto::{agent::v1 as pb, aiserver::v1 as ai},
     },
     cursor::{TransportCommand, TransportParent, TransportRegistry},
-    model::{MessageContent, Role},
+    model::{
+        ConversationId, MessageContent, ModelSpec, PreparedRun, PromptSpec, Role, RunAction,
+        RunId, RunKind,
+    },
     provider::{FinishReason, ModelEvent},
+    run::{self, RunEngine, RunEvent, RunHandle, RunOutcome, RunFailure, RunSession},
+    store::Store,
     Error,
 };
 use prost::Message;
@@ -699,6 +704,149 @@ async fn assert_run_starts_without_parent_dependency(
     .await
     .unwrap();
     assert_eq!(row, ("root".into(), None, None));
+}
+
+#[tokio::test]
+async fn rate_limited_beyond_the_retry_budget_fails_immediately_without_a_retry_event() {
+    let (_directory, store) = fixtures::temp_store().await;
+    let provider = fake_provider::FakeProvider::default();
+    // A 60s Retry-After exceeds the eight 5s retry slots (40s) the engine budgets.
+    const MESSAGE: &str = "429 rate limited; retry after 60s";
+    provider.push_error(Error::ProviderRateLimited {
+        message: MESSAGE.into(),
+        retry_after: Some(std::time::Duration::from_secs(60)),
+    });
+    let prepared = prepared_run(&store, "rate-limited-budget-request").await;
+    let (port, mut session, handle) = run::channel(prepared.run_id.clone(), 32);
+    let cancellation = handle.cancellation();
+    let engine = tokio::spawn({
+        let store = store.clone();
+        let provider = Arc::new(provider.clone());
+        async move { RunEngine::new(store, provider).run(prepared, port, cancellation).await }
+    });
+
+    let (outcome, retries) = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        drive_engine(&mut session, &handle, false),
+    )
+    .await
+    .expect("a budget-exceeding Retry-After must not be slept through");
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Failed(RunFailure::Provider(MESSAGE.into()))
+    );
+    assert!(
+        retries.is_empty(),
+        "a budget-exceeding 429 must not emit ModelAttemptFailed"
+    );
+    assert_eq!(
+        provider.requests().len(),
+        1,
+        "the original error must fail without a second provider attempt"
+    );
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), engine)
+            .await
+            .expect("engine task must finish")
+            .unwrap(),
+        outcome
+    );
+}
+
+#[tokio::test]
+async fn rate_limited_within_the_retry_budget_cancels_during_the_wait_without_a_second_attempt() {
+    let (_directory, store) = fixtures::temp_store().await;
+    let provider = fake_provider::FakeProvider::default();
+    // A 20s Retry-After fits the 40s budget, so the engine emits a retry event and waits.
+    provider.push_error(Error::ProviderRateLimited {
+        message: "429 rate limited; retry after 20s".into(),
+        retry_after: Some(std::time::Duration::from_secs(20)),
+    });
+    let prepared = prepared_run(&store, "rate-limited-retry-request").await;
+    let (port, mut session, handle) = run::channel(prepared.run_id.clone(), 32);
+    let cancellation = handle.cancellation();
+    let engine = tokio::spawn({
+        let store = store.clone();
+        let provider = Arc::new(provider.clone());
+        async move { RunEngine::new(store, provider).run(prepared, port, cancellation).await }
+    });
+
+    let (outcome, retries) = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        drive_engine(&mut session, &handle, true),
+    )
+    .await
+    .expect("cancelling during the retry wait must not wait out the 20s Retry-After");
+
+    assert_eq!(outcome, RunOutcome::Cancelled);
+    assert_eq!(
+        retries,
+        vec![1],
+        "the retry event must report the first attempt"
+    );
+    assert_eq!(
+        provider.requests().len(),
+        1,
+        "cancelling during the wait must prevent a second provider attempt"
+    );
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), engine)
+            .await
+            .expect("engine task must finish")
+            .unwrap(),
+        RunOutcome::Cancelled
+    );
+}
+
+async fn prepared_run(store: &Store, run_id: &str) -> PreparedRun {
+    let conversation_id = ConversationId::new(format!("{run_id}-conversation"));
+    let base_checkpoint_id = store.ensure_conversation(&conversation_id).await.unwrap();
+    PreparedRun {
+        run_id: RunId::new(run_id),
+        cursor_request_id: None,
+        conversation_id,
+        kind: RunKind::Root,
+        model: ModelSpec::new("test-model"),
+        prompt: PromptSpec {
+            instructions: String::new(),
+            tools: Vec::new(),
+        },
+        initial_messages: Vec::new(),
+        action: RunAction::Resume {
+            pending_tool_round: None,
+        },
+        base_checkpoint_id,
+    }
+}
+
+/// Drives the RunEngine event channel to its terminal event and records retry attempts.
+async fn drive_engine(
+    session: &mut RunSession,
+    handle: &RunHandle,
+    cancel_on_retry: bool,
+) -> (RunOutcome, Vec<u32>) {
+    let mut retries = Vec::new();
+    loop {
+        let event = session
+            .events
+            .recv()
+            .await
+            .expect("Run ended without a terminal event");
+        match event {
+            RunEvent::ModelAttemptFailed { attempt, .. } => {
+                retries.push(attempt);
+                if cancel_on_retry {
+                    handle.cancel();
+                }
+            }
+            RunEvent::MessagesCommitted(committed) => {
+                committed.barrier.complete(Ok(()));
+            }
+            RunEvent::Ended(outcome) => return (outcome, retries),
+            _ => {}
+        }
+    }
 }
 
 fn client_run() -> pb::AgentClientMessage {

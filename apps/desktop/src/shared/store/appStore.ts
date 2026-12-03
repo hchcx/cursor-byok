@@ -211,6 +211,15 @@ export const appStore = {
       return null;
     } finally { update({ cursorBusy: false }); }
   },
+  async setCursorModelEnabled(hash: string, enabled: boolean) {
+    update({ cursorBusy: true, error: null });
+    try {
+      await api.setModelEnabled(hash, enabled);
+      await appStore.refresh();
+    } catch (cause) {
+      update({ error: cause instanceof Error ? cause.message : String(cause) });
+    } finally { update({ cursorBusy: false }); }
+  },
   async reorderCursorModels(modelHashes: string[]) {
     const previous = snapshot.models;
     const byHash = new Map(previous.map((model) => [model.model_hash, model]));

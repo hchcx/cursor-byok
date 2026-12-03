@@ -4,7 +4,7 @@ use crate::{cursor::protocol::proto::agent::v1 as pb, Error};
 
 #[derive(Debug)]
 pub enum RunFinish {
-    TurnCompleted,
+    TurnCompleted(Box<pb::ConversationStateStructure>),
     Transport(TransportFinish),
 }
 
@@ -24,6 +24,9 @@ pub enum TransportCommand {
     RunFinished {
         generation: u64,
         finish: RunFinish,
+    },
+    BackgroundWake {
+        action: pb::BackgroundTaskCompletionAction,
     },
     Disconnect,
 }

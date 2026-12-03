@@ -26,6 +26,11 @@ pub struct ModelOrder {
     pub model_hashes: Vec<String>,
 }
 
+#[derive(Deserialize)]
+pub struct ModelEnabled {
+    pub enabled: bool,
+}
+
 pub async fn list(State(service): State<ControlService>) -> Result<Json<Vec<ModelConfig>>> {
     Ok(Json(service.models().await?))
 }
@@ -61,6 +66,16 @@ pub async fn update(
     Json(input): Json<ModelConfigInput>,
 ) -> Result<Json<ModelConfig>> {
     Ok(Json(service.update_model(&model_hash, &input).await?))
+}
+
+pub async fn set_enabled(
+    State(service): State<ControlService>,
+    Path(model_hash): Path<String>,
+    Json(input): Json<ModelEnabled>,
+) -> Result<Json<ModelConfig>> {
+    Ok(Json(
+        service.set_model_enabled(&model_hash, input.enabled).await?,
+    ))
 }
 
 pub async fn test(

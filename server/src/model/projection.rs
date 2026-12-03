@@ -208,6 +208,7 @@ mod tests {
                 }],
             },
             runtime_event_id: None,
+            background_completions: Vec::new(),
         }];
 
         let projected = project_messages(&messages).unwrap();

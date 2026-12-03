@@ -45,10 +45,12 @@ impl App {
             config.app_version.clone(),
         )?;
         let clients = crate::network::NetworkClients::new(store.clone());
+        let key_pool = crate::provider::ModelKeyPool::default();
         let provider = std::sync::Arc::new(ProviderRouter::new(
             store.clone(),
             plugins.clone(),
             clients.clone(),
+            key_pool.clone(),
             config.provider_request_timeout,
             config.provider_stream_idle_timeout,
         ));
@@ -59,6 +61,7 @@ impl App {
             Some(api::byok::NativeForwarder::new(
                 store.clone(),
                 clients.clone(),
+                key_pool,
                 config.provider_request_timeout,
                 config.provider_stream_idle_timeout,
             )),
@@ -80,16 +83,20 @@ impl App {
             config.app_version.clone(),
         )?;
         let harness = control.cursor_harness().clone();
-        let mut router = api::router(registry.clone(), clients)?.merge(byok);
-        router = match &config.console {
-            Some(ConsoleSource::Directory(directory)) => {
-                router.merge(control::web_router(control.clone(), directory))
-            }
-            Some(ConsoleSource::Proxy(target)) => {
-                router.merge(control::proxy_web_router(control.clone(), target.clone()))
-            }
-            None => router.merge(control::api_router(control.clone())),
-        };
+        let diagnostics = crate::local_app::diagnostics::ProxyDiagnostics::default();
+        let console = match &config.console {
+            Some(ConsoleSource::Directory(directory)) => control::web_router(control, directory),
+            Some(ConsoleSource::Proxy(target)) => control::proxy_web_router(control, target.clone()),
+            None => control::api_router(control),
+        }
+        .layer(axum::Extension(diagnostics.clone()));
+        let router = api::router(registry.clone(), clients)?
+            .layer(axum::middleware::from_fn_with_state(
+                diagnostics,
+                crate::local_app::diagnostics::observe,
+            ))
+            .merge(byok)
+            .merge(console);
         Ok(Self {
             router,
             registry,

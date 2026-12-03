@@ -455,10 +455,204 @@ mod tests {
             .await
             .unwrap();
 
+            let backup_api_keys_column_exists: i64 = sqlx::query_scalar(
+                "SELECT EXISTS(
+                    SELECT 1 FROM pragma_table_info('model_configs')
+                    WHERE name = 'backup_api_keys_json'
+                 )",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+            let max_concurrency_per_key_column_exists: i64 = sqlx::query_scalar(
+                "SELECT EXISTS(
+                    SELECT 1 FROM pragma_table_info('model_configs')
+                    WHERE name = 'max_concurrency_per_key'
+                 )",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+            let enabled_column_exists: i64 = sqlx::query_scalar(
+                "SELECT EXISTS(
+                    SELECT 1 FROM pragma_table_info('model_configs')
+                    WHERE name = 'enabled'
+                 )",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+            let auto_disable_column_exists: i64 = sqlx::query_scalar(
+                "SELECT EXISTS(
+                    SELECT 1 FROM pragma_table_info('model_configs')
+                    WHERE name = 'auto_disable'
+                 )",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+            let disabled_reason_column_exists: i64 = sqlx::query_scalar(
+                "SELECT EXISTS(
+                    SELECT 1 FROM pragma_table_info('model_configs')
+                    WHERE name = 'disabled_reason'
+                 )",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
             assert_eq!(checksum_after, checksum_before);
-            assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
+            assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
             assert_eq!(checkpoint_table_exists, 1);
             assert_eq!(argument_error_column_exists, 1);
+            assert_eq!(backup_api_keys_column_exists, 1);
+            assert_eq!(max_concurrency_per_key_column_exists, 1);
+            assert_eq!(enabled_column_exists, 1);
+            assert_eq!(auto_disable_column_exists, 1);
+            assert_eq!(disabled_reason_column_exists, 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn upgrade_defaults_backup_keys_for_existing_models() {
+        for line_endings in [MigrationLineEndings::Lf, MigrationLineEndings::Crlf] {
+            let pool = SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect("sqlite::memory:")
+                .await
+                .unwrap();
+            let historical = migrator_with_line_endings(line_endings);
+            let previous = Migrator {
+                migrations: Cow::Owned(historical.iter().take(9).cloned().collect()),
+                ..Migrator::DEFAULT
+            };
+            previous.run(&pool).await.unwrap();
+            sqlx::query(
+                "INSERT INTO model_configs(
+                    model_hash, display_name, model_type, base_url, api_key,
+                    tooltip_data, model_id, created_at_ms, updated_at_ms
+                 ) VALUES (
+                    'legacy-hash', 'Legacy', 'openai', 'https://example.com/v1',
+                    'primary-key', 'Legacy', 'legacy-model', 1, 1
+                 )",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+
+            run(&pool, Path::new("upgrade-defaults.db")).await.unwrap();
+
+            let (backup_api_keys_json, max_concurrency_per_key): (String, i64) = sqlx::query_as(
+                "SELECT backup_api_keys_json, max_concurrency_per_key
+                 FROM model_configs WHERE model_hash = 'legacy-hash'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+            assert_eq!(backup_api_keys_json, "[]");
+            assert_eq!(max_concurrency_per_key, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn gemini_model_type_upgrade_preserves_models_and_llm_calls() {
+        for line_endings in [MigrationLineEndings::Lf, MigrationLineEndings::Crlf] {
+            let pool = SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect("sqlite::memory:")
+                .await
+                .unwrap();
+            let historical = migrator_with_line_endings(line_endings);
+            let previous = Migrator {
+                migrations: Cow::Owned(historical.iter().take(11).cloned().collect()),
+                ..Migrator::DEFAULT
+            };
+            previous.run(&pool).await.unwrap();
+            sqlx::query(
+                "INSERT INTO model_configs(
+                    model_hash, display_name, model_type, base_url, api_key,
+                    tooltip_data, model_id, backup_api_keys_json, created_at_ms, updated_at_ms
+                 ) VALUES (
+                    'legacy-hash', 'Legacy', 'openai', 'https://example.com/v1',
+                    'primary-key', 'Legacy', 'legacy-model', '[\"backup-key\"]', 1, 1
+                 )",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO llm_calls(
+                    call_id, run_id, conversation_id, provider_call_index, model_hash,
+                    provider_type, provider_url, request_type, request_url, model_id,
+                    display_name, status, created_at_ms, message_count, tool_count, detailed
+                 ) VALUES (
+                    'call-1', 'run-1', 'conversation-1', 1, 'legacy-hash',
+                    'openai-chat', 'https://example.com/v1/chat/completions', 'openai-chat',
+                    'https://example.com/v1/chat/completions', 'legacy-model',
+                    'Legacy', 'completed', 1, 1, 0, 0
+                 )",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+
+            run(&pool, Path::new("gemini-model-type.db")).await.unwrap();
+
+            let (display_name, backup_api_keys_json, enabled, auto_disable): (
+                String,
+                String,
+                i64,
+                i64,
+            ) = sqlx::query_as(
+                "SELECT display_name, backup_api_keys_json, enabled, auto_disable
+                 FROM model_configs WHERE model_hash = 'legacy-hash'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(display_name, "Legacy");
+            assert_eq!(backup_api_keys_json, "[\"backup-key\"]");
+            assert_eq!(enabled, 1);
+            assert_eq!(auto_disable, 0);
+
+            let linked_model_hash: Option<String> =
+                sqlx::query_scalar("SELECT model_hash FROM llm_calls WHERE call_id = 'call-1'")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(linked_model_hash.as_deref(), Some("legacy-hash"));
+
+            sqlx::query(
+                "INSERT INTO model_configs(
+                    model_hash, display_name, model_type, base_url, api_key,
+                    tooltip_data, model_id, created_at_ms, updated_at_ms
+                 ) VALUES (
+                    'gemini-hash', 'Gemini', 'gemini',
+                    'https://generativelanguage.googleapis.com', 'gemini-key',
+                    'Gemini', 'gemini-3-flash-preview', 2, 2
+                 )",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+
+            let rejected = sqlx::query(
+                "INSERT INTO model_configs(
+                    model_hash, display_name, model_type, base_url, api_key,
+                    tooltip_data, model_id, created_at_ms, updated_at_ms
+                 ) VALUES (
+                    'unknown-hash', 'Unknown', 'unknown',
+                    'https://example.com', 'key', 'Unknown', 'unknown', 3, 3
+                 )",
+            )
+            .execute(&pool)
+            .await;
+            assert!(rejected.is_err());
         }
     }
 

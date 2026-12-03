@@ -48,6 +48,7 @@ fn exec_context() -> ExecContext {
         conversation_id: "conversation".into(),
         root_conversation_id: "conversation".into(),
         default_subagent_model: "model".into(),
+        local_task_run_id: None,
         subagent_model: None,
         terminals_folder: "/tmp/terminals".into(),
         admin_command_denylist: Vec::new(),
@@ -836,6 +837,8 @@ async fn one_run_can_auto_compact_again_after_more_tool_output() {
             base_url: "https://example.com/v1/chat/completions".into(),
             use_full_url: true,
             api_key: "test-key".into(),
+            backup_api_keys: None,
+            max_concurrency_per_key: None,
             tooltip_data: "Repeated compaction".into(),
             model_id: "repeated-compaction-model".into(),
             reasoning_effort: None,
@@ -851,6 +854,7 @@ async fn one_run_can_auto_compact_again_after_more_tool_output() {
             anthropic_max_tokens: None,
             anthropic_thinking_effort: None,
             thinking_budget_tokens: None,
+            auto_disable: None,
         })
         .await
         .unwrap();
