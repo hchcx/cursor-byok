@@ -22,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 
 #[cfg(dev)]
 use cursor_server::config::ConsoleSource;
-use cursor_server::{App, Config, Result};
+use cursor_server::{store::Store, App, Config, Result};
 
 #[cfg(not(dev))]
 use crate::frontend;
@@ -37,6 +37,8 @@ struct DesktopRuntime {
     server: Mutex<Option<JoinHandle<Result<()>>>>,
     exiting: AtomicBool,
     server_addr: std::net::SocketAddr,
+    /// 桌面编辑读取备用密钥明文用；独立 server 的共享路由不暴露该读取。
+    store: Store,
 }
 
 #[tauri::command]
@@ -80,6 +82,21 @@ fn open_terminal_with_command(command: String) -> tauri::Result<()> {
             "no supported terminal emulator found",
         )))
     }
+}
+
+/// 桌面编辑当前模型时按 hash 读取备用密钥明文；仅桌面运行时提供，普通模型接口仍只返回数量。
+#[tauri::command]
+async fn read_model_backup_keys(
+    app: AppHandle,
+    hash: String,
+) -> std::result::Result<Vec<String>, String> {
+    let store = app.state::<DesktopRuntime>().store.clone();
+    let model = store
+        .model(&hash)
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("model {hash} not found"))?;
+    Ok(model.backup_api_keys().to_vec())
 }
 
 #[derive(serde::Deserialize)]
@@ -195,6 +212,7 @@ pub fn run() -> ExitCode {
     let app = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             open_terminal_with_command,
+            read_model_backup_keys,
             crate::update::check_portable_update,
             crate::update::install_portable_update,
         ])
@@ -244,6 +262,7 @@ pub fn run() -> ExitCode {
             let shutdown = CancellationToken::new();
             let server_shutdown = shutdown.clone();
             let app_handle = app.handle().clone();
+            let store = server.store();
             let task = tauri::async_runtime::spawn(async move {
                 let result = server.serve_on(listener, server_shutdown).await;
                 if let Err(error) = &result {
@@ -257,6 +276,7 @@ pub fn run() -> ExitCode {
                 server: Mutex::new(Some(task)),
                 exiting: AtomicBool::new(false),
                 server_addr: address,
+                store,
             });
             if desktop_settings.silent_start && started_by_autostart {
                 tracing::info!("silent autostart enabled; starting without the main window");

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { api, configuredPluginModels, type Model, type ModelInput } from "../../shared/api";
+import { api, configuredPluginModels, desktopRuntime, type Model, type ModelInput } from "../../shared/api";
 import { CursorCaGate, CursorCaProvider, CursorModelGate, CursorModelProvider } from "./CursorGates";
 import { CursorModelCards, cursorModelGroups, type CursorModelGroup, type CursorModelGrouping } from "./CursorModelCards";
 import { CursorModelEditor, emptyCursorModelDraft, type CursorModelDraft } from "./CursorModelEditor";
@@ -43,6 +43,8 @@ export function CursorSettingsPage() {
   const [groupApiKeyDraft, setGroupApiKeyDraft] = useState("");
   const [groupSettingsBusy, setGroupSettingsBusy] = useState(false);
   const activeModelTests = useRef(new Map<string, { testId: string; controller: AbortController; cancelling: boolean }>());
+  /** 备用密钥读取的世代号：关闭或切换模型后，晚到的响应必须被丢弃。 */
+  const backupKeysLoad = useRef(0);
   const caReady = cursorHarness?.ca === "ready";
   const cursorTakenOver = cursorHarness?.settings_applied ?? false;
   const takeoverLabel = cursorTakenOver ? t("关闭接管Cursor") : t("开启接管Cursor");
@@ -73,11 +75,18 @@ export function CursorSettingsPage() {
   const openNew = () => {
     const next = emptyCursorModelDraft();
     next.model.sort_order = models.length + 1;
+    // 桌面运行时可以逐条编辑备用密钥；独立 Web 控制台保持只写不读。
+    next.backupKeys = desktopRuntime
+      ? { mode: "editable", state: "ready", error: null, enabled: false, original: [], keys: [] }
+      : next.backupKeys;
+    backupKeysLoad.current += 1;
     setEditing(null);
     setModelOptions([]);
     setDraft(next);
   };
   const openEdit = (model: Model) => {
+    const hasBackupKeys = model.backup_api_key_count > 0;
+    const loadSeq = backupKeysLoad.current += 1;
     setEditing(model);
     setModelOptions([model.model_id]);
     setDraft({
@@ -86,10 +95,26 @@ export function CursorSettingsPage() {
       openAIExtraParamsText: JSON.stringify(model.openai_extra_params, null, 2),
       customHeadersText: JSON.stringify(model.custom_headers, null, 2),
       anthropicExtraParamsText: JSON.stringify(model.anthropic_extra_params, null, 2),
-      backupKeysText: "",
-      backupKeyCount: model.backup_api_key_count,
-      replaceBackupKeys: false,
+      backupKeys: desktopRuntime
+        ? { mode: "editable", state: hasBackupKeys ? "loading" : "ready", error: null, enabled: hasBackupKeys, original: [], keys: [] }
+        : { mode: "replace", count: model.backup_api_key_count, replace: false, text: "" },
     });
+    if (!desktopRuntime || !hasBackupKeys) return;
+    // 读取成功或失败都只合并备用密钥字段，保留用户在等待期间对其它字段的输入。
+    void api.modelBackupKeys(model.model_hash).then(
+      (keys) => {
+        if (loadSeq !== backupKeysLoad.current) return;
+        setDraft((current) => current && current.backupKeys.mode === "editable" && current.backupKeys.state === "loading"
+          ? { ...current, backupKeys: { ...current.backupKeys, state: "ready", error: null, original: keys, keys } }
+          : current);
+      },
+      (cause) => {
+        if (loadSeq !== backupKeysLoad.current) return;
+        setDraft((current) => current && current.backupKeys.mode === "editable" && current.backupKeys.state === "loading"
+          ? { ...current, backupKeys: { ...current.backupKeys, state: "error", error: errorText(cause) } }
+          : current);
+      },
+    );
   };
   const discover = async (): Promise<boolean> => {
     if (!draft) return false;
@@ -115,13 +140,14 @@ export function CursorSettingsPage() {
   };
   const persist = async (): Promise<Model | null> => {
     if (!draft) return null;
-    const input = draftInput(draft);
+    const input = draftInput(draft, editing);
     if (editing) return appStore.updateCursorModel(editing.model_hash, input);
     return (await appStore.createModels([input]))?.[0] ?? null;
   };
   const save = async () => {
     try {
       if (await persist()) {
+        backupKeysLoad.current += 1;
         setDraft(null);
         setEditing(null);
       }
@@ -178,6 +204,7 @@ export function CursorSettingsPage() {
   };
   const saveAndTest = async () => {
     setSavingAndTesting(true);
+    const pending = draft;
     let saved: Model | null = null;
     try {
       saved = await persist();
@@ -187,8 +214,24 @@ export function CursorSettingsPage() {
       setSavingAndTesting(false);
     }
     if (!saved) return;
-    setEditing(saved);
-    await testModel(saved);
+    const savedModel = saved;
+    setEditing(savedModel);
+    if (pending?.backupKeys.mode === "replace") {
+      // 控制台只能整体替换：保存成功且草稿未继续编辑时，收起输入并刷新服务端的实际数量。
+      setDraft((current) => current === pending && current.backupKeys.mode === "replace" && current.backupKeys.replace
+        ? { ...current, backupKeys: { ...current.backupKeys, replace: false, text: "", count: savedModel.backup_api_key_count } }
+        : current);
+    } else if (pending && backupKeysSubmission(pending) !== undefined) {
+      // 服务端会过滤空条目：保存后用实际值刷新基线，但草稿已变化时不覆盖在途编辑。
+      const refreshSeq = backupKeysLoad.current += 1;
+      void api.modelBackupKeys(savedModel.model_hash).then((keys) => {
+        if (refreshSeq !== backupKeysLoad.current) return;
+        setDraft((current) => current === pending && current.backupKeys.mode === "editable"
+          ? { ...current, backupKeys: { ...current.backupKeys, state: "ready", error: null, enabled: keys.length > 0, original: keys, keys } }
+          : current);
+      }, () => undefined);
+    }
+    await testModel(savedModel);
   };
   const testAllModels = async () => {
     if (!testTargets.length || batchTesting) return;
@@ -354,9 +397,9 @@ export function CursorSettingsPage() {
     >
       <p>{t("关闭后将移除 Cursor 本地代理配置。如果你需要登陆官方账号，通常不需要关闭操作，推荐直接登陆你的账号即可(byok模型与官方账号的模型已支持无缝衔接)，是否继续关闭并清理代理？")}</p>
     </ConfirmDialog>
-    <Modal fullHeight open={draft !== null} title={editing ? t("编辑模型") : t("添加模型")} banner={draft && (editorTesting || editorTestState) ? <CursorModelTestResult state={editorTestState} testing={editorTesting} /> : undefined} busy={cursorBusy || savingAndTesting} onClose={() => { if (editing && editorTesting) void cancelModelTest(editing.model_hash); setDraft(null); setEditing(null); }} onSubmit={() => void save()} submitLabel={t("保存")} secondaryAction={<button type="button" className={controls.secondary} disabled={cursorBusy || savingAndTesting} onClick={() => void (editorTesting && editing ? cancelModelTest(editing.model_hash) : saveAndTest())}>{savingAndTesting ? t("处理中…") : editorTesting ? t("取消测试") : t("保存并测试")}</button>}>
+    <Modal fullHeight open={draft !== null} title={editing ? t("编辑模型") : t("添加模型")} banner={draft && (editorTesting || editorTestState) ? <CursorModelTestResult state={editorTestState} testing={editorTesting} /> : undefined} busy={cursorBusy || savingAndTesting} onClose={() => { backupKeysLoad.current += 1; if (editing && editorTesting) void cancelModelTest(editing.model_hash); setDraft(null); setEditing(null); }} onSubmit={() => void save()} submitLabel={t("保存")} secondaryAction={<button type="button" className={controls.secondary} disabled={cursorBusy || savingAndTesting} onClick={() => void (editorTesting && editing ? cancelModelTest(editing.model_hash) : saveAndTest())}>{savingAndTesting ? t("处理中…") : editorTesting ? t("取消测试") : t("保存并测试")}</button>}>
       {draft && <>
-        <CursorModelEditor draft={draft} modelOptions={modelOptions} discovering={discovering} onChange={setDraft} onDiscover={discover} />
+        <CursorModelEditor draft={draft} modelOptions={modelOptions} discovering={discovering} onChange={setDraft} onDiscover={discover} backupKeysWarning={editing ? backupKeysEndpointWarning(draft, editing) : null} />
       </>}
     </Modal>
     <ConfirmDialog open={caCommand !== null} title={t("安装本地 CA")} cancelLabel={t("关闭")} confirmLabel={t("打开终端")} onCancel={() => setCaCommand(null)} onConfirm={openCaTerminal}>
@@ -401,8 +444,8 @@ function sharedValue(values: string[]): string | null {
   return rest.every((value) => value === first) ? first : null;
 }
 
-function draftInput(draft: CursorModelDraft): ModelInput {
-  // 备用密钥数组只由显式替换产生；草稿中即使残留也不直接回写。
+function draftInput(draft: CursorModelDraft, original: Model | null): ModelInput {
+  // 备用密钥数组只由实际编辑产生；草稿中即使残留也不直接回写。
   const { backup_api_keys: _backupKeys, ...draftModel } = draft.model;
   const model: ModelInput = {
     ...draftModel,
@@ -423,13 +466,62 @@ function draftInput(draft: CursorModelDraft): ModelInput {
   if (concurrency !== undefined && (!Number.isInteger(concurrency) || concurrency < 0 || concurrency > 1024)) {
     throw new Error(t("每密钥并发上限必须是 0 到 1024 之间的整数"));
   }
-  if (draft.replaceBackupKeys) model.backup_api_keys = parseBackupKeys(draft.backupKeysText);
+  const backupKeysWarning = backupKeysEndpointWarning(draft, original);
+  if (backupKeysWarning) throw new Error(backupKeysWarning);
+  const backupKeys = backupKeysSubmission(draft);
+  if (backupKeys) model.backup_api_keys = backupKeys;
   return model;
+}
+
+/**
+ * 待提交的备用密钥：标准化后实际值没有变化时返回 undefined（省略，保持服务端原值），
+ * 明确删光或关闭开关时返回 []；只有真实改动才会带上完整列表。
+ */
+function backupKeysSubmission(draft: CursorModelDraft): string[] | undefined {
+  const backupKeys = draft.backupKeys;
+  if (backupKeys.mode === "replace") return backupKeys.replace ? parseBackupKeys(backupKeys.text) : undefined;
+  // 读取中或读取失败时无法确认现有密钥，绝不能当作空数组覆盖服务端配置。
+  if (backupKeys.state !== "ready") return undefined;
+  // 开关关闭表示明确清空；原本就没有密钥时无需提交空数组。
+  if (!backupKeys.enabled) return normalizeBackupKeys(backupKeys.original).length > 0 ? [] : undefined;
+  const submitted = normalizeBackupKeys(backupKeys.keys);
+  const original = normalizeBackupKeys(backupKeys.original);
+  if (submitted.length === original.length && submitted.every((key, index) => key === original[index])) return undefined;
+  return submitted;
+}
+
+/** 请求端点或协议是否发生变化；Gemini 的模型标识也决定请求地址。 */
+function requestEndpointChanged(original: Model, draft: CursorModelDraft): boolean {
+  return original.type !== draft.model.type
+    || original.base_url.trim() !== draft.model.base_url.trim()
+    || original.use_full_url !== draft.model.use_full_url
+    || original.openai_endpoint !== draft.model.openai_endpoint
+    || (original.type === "gemini" && original.model_id.trim() !== draft.model.model_id.trim());
+}
+
+/**
+ * 端点或协议变化时，后端会拒绝隐式沿用旧备用密钥。若提交的列表仍包含旧密钥，
+ * 就地提示并阻止保存；未编辑密钥时不提示，交给后端明确拒绝。
+ */
+function backupKeysEndpointWarning(draft: CursorModelDraft, original: Model | null): string | null {
+  if (!original || !requestEndpointChanged(original, draft)) return null;
+  const backupKeys = draft.backupKeys;
+  if (backupKeys.mode !== "editable" || backupKeys.state !== "ready") return null;
+  const submitted = backupKeysSubmission(draft);
+  if (!submitted) return null;
+  const retained = new Set(normalizeBackupKeys(backupKeys.original));
+  if (!submitted.some((key) => retained.has(key))) return null;
+  return t("请求端点或协议已变化，保留的旧备用密钥不能继续使用。请先移除旧密钥，或换成新端点的密钥后再保存。");
 }
 
 /** 备用密钥按行解析，去空白并去重；返回空数组表示显式清除全部备用密钥。 */
 function parseBackupKeys(text: string): string[] {
   return [...new Set(text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean))];
+}
+
+/** 备用密钥列表的标准化值：去首尾空白并丢弃空条目。 */
+function normalizeBackupKeys(keys: string[]): string[] {
+  return keys.map((key) => key.trim()).filter(Boolean);
 }
 
 function parseHeaders(text: string): Record<string, string> {

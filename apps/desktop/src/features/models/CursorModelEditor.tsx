@@ -8,9 +8,29 @@ import { FormField, SecretTextInput, TextInput } from "../../shared/ui/FormContr
 import { JsonEditor } from "../../shared/ui/JsonEditor";
 import { Combobox, Select, type ComboboxHandle } from "../../shared/ui/Select";
 import { Switch } from "../../shared/ui/Switch";
-import { claudeIcon, geminiIcon, openAiIcon } from "../../shared/ui/icons";
+import { Icon } from "../../shared/ui/Icon";
+import { claudeIcon, geminiIcon, openAiIcon, trashIcon } from "../../shared/ui/icons";
+import controls from "../../shared/ui/Controls.module.scss";
 import { CursorPresetChips } from "./CursorPresetChips";
 import styles from "./CursorSettings.module.scss";
+
+/**
+ * 备用密钥编辑状态：
+ * - 桌面运行时按模型读取明文，逐条编辑（editable）。
+ * - 独立 Web 控制台读不到原值，只能整体替换写入（replace）。
+ */
+export type BackupKeysDraft =
+  | {
+    mode: "editable";
+    state: "loading" | "ready" | "error";
+    error: string | null;
+    /** 开关只影响提交：关闭时保存会显式清空；仅标记关闭，不立即持久化，也不清除草稿行。 */
+    enabled: boolean;
+    /** 上次读取或保存后的服务端值，用于判断是否真的改动以及防止跨端点沿用旧密钥。 */
+    original: string[];
+    keys: string[];
+  }
+  | { mode: "replace"; count: number; replace: boolean; text: string };
 
 export type CursorModelDraft = {
   providerId: string;
@@ -18,12 +38,7 @@ export type CursorModelDraft = {
   openAIExtraParamsText: string;
   customHeadersText: string;
   anthropicExtraParamsText: string;
-  /** 备用密钥输入草稿，每行一个；仅在 replaceBackupKeys 为真时提交。 */
-  backupKeysText: string;
-  /** 已配置的备用密钥数量，仅用于展示，明文不回显。 */
-  backupKeyCount: number;
-  /** 是否显式替换备用密钥；为假时保存不发送备用密钥数组。 */
-  replaceBackupKeys: boolean;
+  backupKeys: BackupKeysDraft;
 };
 
 export const emptyCursorModelDraft = (): CursorModelDraft => ({
@@ -57,31 +72,32 @@ export const emptyCursorModelDraft = (): CursorModelDraft => ({
   openAIExtraParamsText: "{}",
   customHeadersText: defaultCustomHeadersText,
   anthropicExtraParamsText: "{}",
-  backupKeysText: "",
-  backupKeyCount: 0,
-  replaceBackupKeys: false,
+  backupKeys: { mode: "replace", count: 0, replace: false, text: "" },
 });
 
-export function CursorModelEditor({ draft, modelOptions, discovering, onChange, onDiscover }: {
+export function CursorModelEditor({ draft, modelOptions, discovering, onChange, onDiscover, backupKeysWarning }: {
   draft: CursorModelDraft;
   modelOptions: string[];
   discovering: boolean;
   onChange: (draft: CursorModelDraft) => void;
   onDiscover: () => Promise<boolean>;
+  /** 端点/协议变化但提交仍保留旧备用密钥时，就地提示并阻止保存。 */
+  backupKeysWarning: string | null;
 }) {
   const modelCombobox = useRef<ComboboxHandle>(null);
   const setModel = (patch: Partial<ModelInput>) => onChange({ ...draft, model: { ...draft.model, ...patch } });
   const setType = (type: ModelType) => {
     if (type === "gemini") {
-      // Gemini 原生协议固定使用 Google 公共端点，由后端按模型标识拼出流式 URL。
+      // 切到 Gemini 原生协议时只在地址为空时填入 Google 公共端点；已有地址原样保留，
+      // 连同完整请求地址语义一起保留，避免把完整请求地址重新解释成主机地址。
+      const hasBaseUrl = draft.model.base_url.trim() !== "";
       onChange({
         ...draft,
         providerId: "builtin/gemini",
         model: {
           ...draft.model,
           type,
-          base_url: "https://generativelanguage.googleapis.com",
-          use_full_url: false,
+          ...(hasBaseUrl ? {} : { base_url: "https://generativelanguage.googleapis.com", use_full_url: false }),
           openai_endpoint: "",
           custom_headers_enabled: false,
           custom_headers: {},
@@ -201,11 +217,9 @@ export function CursorModelEditor({ draft, modelOptions, discovering, onChange, 
       </div>
       <FormField label="API Key" hint={t("访问模型服务所需的密钥。")}> <SecretTextInput placeholder="sk-xxxxxx" autoComplete="off" value={draft.model.api_key} onChange={(event) => setModel({ api_key: event.target.value })} /></FormField>
       <BackupKeysField
-        count={draft.backupKeyCount}
-        replace={draft.replaceBackupKeys}
-        text={draft.backupKeysText}
-        onReplaceChange={(replaceBackupKeys) => onChange({ ...draft, replaceBackupKeys })}
-        onTextChange={(backupKeysText) => onChange({ ...draft, backupKeysText })}
+        value={draft.backupKeys}
+        warning={backupKeysWarning}
+        onChange={(backupKeys) => onChange({ ...draft, backupKeys })}
       />
 
       <FormField label={t("模型名称")} hint={t("可以直接输入模型标识，也可以读取接口返回的模型列表。")}><Combobox ref={modelCombobox} value={draft.model.model_id} options={combinedOptions} placeholder="gpt-5" append={<Button className={styles.discoverButton} disabled={discovering || !canDiscover} onClick={() => void discoverModels()}>{discovering ? t("获取中…") : t("获取模型")}</Button>} onChange={(model_id) => setModel({ model_id, display_name: draft.model.display_name || model_id })} /></FormField>
@@ -270,26 +284,75 @@ function ToggleJsonField({ label, enabled, text, onEnabledChange, onTextChange }
   </div>;
 }
 
-function BackupKeysField({ count, replace, text, onReplaceChange, onTextChange }: {
-  count: number;
-  replace: boolean;
-  text: string;
-  onReplaceChange: (replace: boolean) => void;
-  onTextChange: (text: string) => void;
+function BackupKeysField({ value, warning, onChange }: {
+  value: BackupKeysDraft;
+  warning: string | null;
+  onChange: (value: BackupKeysDraft) => void;
+}) {
+  if (value.mode === "replace") return <ReplaceBackupKeysField value={value} warning={warning} onChange={onChange} />;
+  // 编辑任一行都视为启用备用密钥，避免在关闭状态下改了密钥却在保存时被清空。
+  const setKeys = (keys: string[]) => onChange({ ...value, enabled: true, keys });
+  const ready = value.state === "ready";
+  return <div className={`${styles.fullWidth} ${styles.jsonOption}`}>
+    <div className={styles.backupKeysHeader}>
+      <label className={styles.backupKeysToggle}>
+        <span>{t("备用密钥")}</span>
+        <Switch
+          label={t("启用备用密钥")}
+          checked={value.enabled}
+          disabled={!ready}
+          onChange={(enabled) => onChange({ ...value, enabled })}
+        />
+      </label>
+      <div className={styles.backupKeysActions}>
+        {ready && value.keys.length > 0 && <span className={styles.backupKeysSummary}>{t("已配置 {count} 个备用密钥", { count: value.keys.length })}</span>}
+        <Button size="small" disabled={!ready} onClick={() => setKeys([...value.keys, ""])}>{t("添加备用密钥")}</Button>
+      </div>
+    </div>
+    {value.state === "loading" && <span className={styles.backupKeysHint}>{t("正在读取备用密钥…")}</span>}
+    {value.state === "error" && <span className={styles.backupKeysError}>{t("读取备用密钥失败：{error}", { error: value.error ?? "" })}</span>}
+    {ready && value.keys.map((key, index) => <div className={styles.backupKeysRow} key={index}>
+      <SecretTextInput
+        autoComplete="off"
+        placeholder={t("备用密钥 {index}", { index: index + 1 })}
+        value={key}
+        onChange={(event) => setKeys(value.keys.map((item, itemIndex) => itemIndex === index ? event.target.value : item))}
+      />
+      <button type="button" className={`${controls.iconButton} ${controls.danger}`} aria-label={t("删除备用密钥")} onClick={() => setKeys(value.keys.filter((_, itemIndex) => itemIndex !== index))}>
+        <Icon icon={trashIcon} size="1.1em" />
+      </button>
+    </div>)}
+    {warning && <span className={styles.backupKeysError}>{warning}</span>}
+    {ready && !value.enabled && <span className={styles.backupKeysHint}>{t("关闭后保存将清空全部备用密钥。")}</span>}
+    {ready && value.enabled && <span className={styles.backupKeysHint}>{t("留空的条目不会保存；删除全部备用密钥后保存即可清空。")}</span>}
+  </div>;
+}
+
+/** 独立 Web 控制台无法读取原值，只保留整体替换写入；保存为空表示清空全部备用密钥。 */
+function ReplaceBackupKeysField({ value, warning, onChange }: {
+  value: Extract<BackupKeysDraft, { mode: "replace" }>;
+  warning: string | null;
+  onChange: (value: BackupKeysDraft) => void;
 }) {
   return <div className={`${styles.fullWidth} ${styles.jsonOption}`}>
-    <label><span>{t("备用密钥")}</span><Switch label={t("替换备用密钥")} checked={replace} onChange={onReplaceChange} /></label>
-    {count > 0 && !replace && <span className={styles.backupKeysSummary}>{t("已配置 {count} 个备用密钥", { count })}</span>}
-    {replace && <textarea
+    <div className={styles.backupKeysHeader}>
+      <span>{t("备用密钥")}</span>
+      <div className={styles.backupKeysActions}>
+        {value.count > 0 && !value.replace && <span className={styles.backupKeysSummary}>{t("已配置 {count} 个备用密钥", { count: value.count })}</span>}
+        <Button size="small" onClick={() => onChange(value.replace ? { ...value, replace: false, text: "" } : { ...value, replace: true })}>{value.replace ? t("取消") : t("替换备用密钥")}</Button>
+      </div>
+    </div>
+    {value.replace && <textarea
       className={styles.backupKeysInput}
       spellCheck={false}
       autoComplete="off"
       aria-label={t("备用密钥")}
       placeholder={t("每行一个密钥")}
-      value={text}
-      onChange={(event) => onTextChange(event.target.value)}
+      value={value.text}
+      onChange={(event) => onChange({ ...value, text: event.target.value })}
     />}
-    <span className={styles.backupKeysHint}>{t("每行一个；启用替换后保存为空将清除全部备用密钥。")}</span>
+    {value.replace && <span className={styles.backupKeysHint}>{t("每行一个；替换时保存为空将清除全部备用密钥。")}</span>}
+    {warning && <span className={styles.backupKeysError}>{warning}</span>}
   </div>;
 }
 

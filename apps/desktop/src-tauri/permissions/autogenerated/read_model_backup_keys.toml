@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-read-model-backup-keys"
+description = "Enables the read_model_backup_keys command without any pre-configured scope."
+commands.allow = ["read_model_backup_keys"]
+
+[[permission]]
+identifier = "deny-read-model-backup-keys"
+description = "Denies the read_model_backup_keys command without any pre-configured scope."
+commands.deny = ["read_model_backup_keys"]

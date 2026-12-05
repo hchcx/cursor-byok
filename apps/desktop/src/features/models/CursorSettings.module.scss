@@ -355,8 +355,40 @@
   }
 }
 
+.backupKeysHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--vscode-descriptionForeground);
+  font-size: type.$font-size-xs;
+}
+.backupKeysToggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.backupKeysActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 .backupKeysSummary {
   color: var(--vscode-descriptionForeground);
+  font-size: type.$font-size-2xs;
+}
+.backupKeysRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+
+  > div {
+    flex: 1;
+    min-width: 0;
+  }
+}
+.backupKeysError {
+  color: var(--vscode-errorForeground, #f48771);
   font-size: type.$font-size-2xs;
 }
 .backupKeysInput {

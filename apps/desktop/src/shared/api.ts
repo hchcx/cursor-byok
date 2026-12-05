@@ -478,6 +478,8 @@ export interface CallDetail {
 const packagedDesktop = "__TAURI_INTERNALS__" in window
   || window.location.protocol === "tauri:"
   || window.location.hostname === "tauri.localhost";
+/** 打包桌面运行时才具备原生能力；独立 Web 控制台沿用同一页面但不启用这些能力。 */
+export const desktopRuntime = packagedDesktop;
 const API_ROOT = "/__byok-api__/api";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -546,6 +548,15 @@ export const api = {
   previewV0049Models: () => request<LegacyModelImportPreview>("/models/import-v0049"),
   importV0049Models: () => request<LegacyModelImportResult>("/models/import-v0049", { method: "POST" }),
   updateModel: (hash: string, model: ModelInput) => request<Model>(`/models/${hash}`, { method: "PUT", body: JSON.stringify(model) }),
+  /**
+   * 桌面编辑模型时按 hash 读取备用密钥明文。独立 Web 控制台没有本地 Store 访问，
+   * 只能通过保存时的 `backup_api_keys` 整体写入，永远读不到原值。
+   */
+  modelBackupKeys: async (hash: string): Promise<string[]> => {
+    if (!packagedDesktop) throw new Error(t("备用密钥明文只能在桌面应用中读取"));
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<string[]>("read_model_backup_keys", { hash });
+  },
   setModelEnabled: (hash: string, enabled: boolean) => request<Model>(`/models/${encodeURIComponent(hash)}/enabled`, { method: "PUT", body: JSON.stringify({ enabled }) }),
   deleteModel: (hash: string) => request<void>(`/models/${hash}`, { method: "DELETE" }),
   testModel: (hash: string, testId: string, signal?: AbortSignal) => request<ModelConnectivityResult>(`/models/${encodeURIComponent(hash)}/test/${encodeURIComponent(testId)}`, { method: "POST", signal }),
