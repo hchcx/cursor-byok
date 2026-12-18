@@ -219,12 +219,13 @@ const CONTEXTS: [(&str, &str); 5] = [
     ("800k", "800K"),
     ("1m", "1M"),
 ];
-const EFFORTS: [(&str, &str); 5] = [
+const EFFORTS: [(&str, &str); 6] = [
     ("low", "Low"),
     ("medium", "Medium"),
     ("high", "High"),
     ("xhigh", "Extra High"),
     ("max", "Max"),
+    ("ultra", "Ultra"),
 ];
 const DEFAULT_CONTEXT: &str = "200k";
 

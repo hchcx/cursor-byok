@@ -521,7 +521,10 @@ fn normalize_effort(value: Option<&str>, allow_empty: bool) -> Result<Option<Str
     if value.is_empty() && allow_empty {
         return Ok(None);
     }
-    if matches!(value.as_str(), "low" | "medium" | "high" | "xhigh" | "max") {
+    if matches!(
+        value.as_str(),
+        "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
+    ) {
         Ok(Some(value))
     } else {
         Err(Error::Config(format!(

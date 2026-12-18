@@ -364,5 +364,6 @@ function effortOptions(optional: boolean) {
     { value: "high", label: "High" },
     { value: "xhigh", label: "Extra High" },
     { value: "max", label: "Max" },
+    { value: "ultra", label: "Ultra" },
   ];
 }
