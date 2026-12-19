@@ -42,9 +42,10 @@ export function useAutomaticPrices() {
     return () => window.clearInterval(timer);
   }, []);
 }
-export function money(value?: number | null) {
+export function money(value?: number | null, maximumFractionDigits = 6) {
   if (value == null) return t("未计价");
-  return value > 0 && value < 0.000001 ? "< $0.000001" : `$${value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 6 })}`;
+  if (maximumFractionDigits === 6 && value > 0 && value < 0.000001) return "< $0.000001";
+  return `$${value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits })}`;
 }
 export function source(row?: UsagePrice) {
   if (!row?.price) return t("未知价格");

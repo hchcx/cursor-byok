@@ -62,6 +62,8 @@ export function HomeMetrics({ data, usage, refreshVersion = 0 }: { data: HomeMet
   );
   const successfulCallRate = calculateRate(data.successfulCalls, data.llmCalls);
   const total = totals(usage ?? []);
+  const totalCost = money(total.usd, 2);
+  const cacheCost = money(total.cache, 2);
   const cacheTooltip = [
     t("当前：{rate}", { rate: formatRate(defaultCacheHitRate) }),
     t("公式：缓存读取 /（缓存读取 + 非缓存输入）"),
@@ -92,7 +94,7 @@ export function HomeMetrics({ data, usage, refreshVersion = 0 }: { data: HomeMet
   ].join("\n");
   const costTooltip = [
     estimateNote(),
-    t("已计价合计 {cost} · 未计价 {tokens} Token · 缺少用量 {calls} 次", { cost: money(total.usd), tokens: total.unknown.toLocaleString(), calls: total.missing }),
+    t("已计价合计 {cost} · 未计价 {tokens} Token · 缺少用量 {calls} 次", { cost: totalCost, tokens: total.unknown.toLocaleString(), calls: total.missing }),
     ...Array.from(new Set(usage?.map(source))),
   ].join("\n");
 
@@ -122,8 +124,8 @@ export function HomeMetrics({ data, usage, refreshVersion = 0 }: { data: HomeMet
       <article className={styles.metric}>
         <div className={styles.label}>{t("价值估算")}<InfoTooltip content={costTooltip} /></div>
         <div className={styles.body}>
-          <div className={styles.value} title={money(total.usd)}>{usage ? money(total.usd) : "—"}</div>
-          <div className={styles.secondary}>{t("缓存读写 {cost}", { cost: money(total.cache) })}</div>
+          <div className={styles.value} title={totalCost}>{usage ? totalCost : "—"}</div>
+          <div className={styles.secondary}>{t("缓存读写 {cost}", { cost: cacheCost })}</div>
         </div>
       </article>
     </section>
