@@ -46,6 +46,8 @@ struct AvailableModel {
     default_on: bool,
     #[prost(int32, optional, tag = "28")]
     background_composer_sort_order: Option<i32>,
+    #[prost(bytes, repeated, tag = "48")]
+    model_picker_badges: Vec<Vec<u8>>,
 }
 
 fn catalog_router(store: Store) -> axum::Router {
@@ -124,6 +126,10 @@ async fn assert_catalog(router: axum::Router, path: &str, expected_ids: &[String
             "{path}"
         );
         assert!(catalog.models.iter().all(|model| model.default_on));
+        assert!(catalog
+            .models
+            .iter()
+            .all(|model| model.model_picker_badges.is_empty()));
         assert_eq!(
             catalog
                 .models
@@ -158,6 +164,7 @@ async fn catalogs_return_only_configured_byok_models() {
         .unwrap();
     let mut second_input = model_input("second-model");
     second_input.sort_order = 1;
+    second_input.group_name = Some("Test provider".into());
     let second = store.create_model(&second_input).await.unwrap();
     let router = catalog_router(store);
     let expected_ids = [first.model_hash, second.model_hash];

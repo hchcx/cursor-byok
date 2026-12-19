@@ -71,8 +71,6 @@ struct AvailableModel {
     vendor_name: Option<String>,
     #[prost(message, optional, tag = "42")]
     vendor: Option<AvailableModelVendor>,
-    #[prost(message, repeated, tag = "48")]
-    model_picker_badges: Vec<ModelPickerBadge>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -161,16 +159,6 @@ struct ModelParameterValue {
     id: String,
     #[prost(string, tag = "2")]
     value: String,
-}
-
-#[derive(Clone, PartialEq, Message)]
-struct ModelPickerBadge {
-    #[prost(string, tag = "1")]
-    label: String,
-    #[prost(int32, tag = "2")]
-    variant: i32,
-    #[prost(bool, tag = "3")]
-    dismiss_on_selection: bool,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -391,14 +379,6 @@ fn available_model(model: &ModelConfig, rank: usize) -> AvailableModel {
             id: 6,
             display_name: "Cursor".into(),
         }),
-        model_picker_badges: vec![ModelPickerBadge {
-            label: model
-                .group_name
-                .clone()
-                .unwrap_or_else(|| provider_host(&model.base_url)),
-            variant: 1,
-            dismiss_on_selection: false,
-        }],
     }
 }
 
@@ -407,15 +387,6 @@ fn model_thinking_efforts(model: &ModelConfig) -> Vec<(&'static str, &'static st
         ModelType::Gemini => supported_thinking_efforts(&model.model_id),
         ModelType::OpenAi | ModelType::Anthropic => EFFORTS.into_iter().collect(),
     }
-}
-
-/// 徽章回退标签:base_url 的主机名。入库时已校验为带主机的 HTTP(S) URL,
-/// 解析失败仅是理论分支,此时原样返回 base_url。
-fn provider_host(base_url: &str) -> String {
-    reqwest::Url::parse(base_url.trim())
-        .ok()
-        .and_then(|url| url.host_str().map(str::to_lowercase))
-        .unwrap_or_else(|| base_url.trim().into())
 }
 
 fn model_parameters(

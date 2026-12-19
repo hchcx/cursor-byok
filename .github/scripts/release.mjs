@@ -8,7 +8,7 @@ import { compareVersions, setVersion, validateVersions } from "./desktop-version
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const expectedRepo = "hchcx/cursor-byok";
-const defaultReleaseNotesFile = "RELEASE_NOTES.md";
+const defaultReleaseNotesFile = "UPDATE_DRAFT.md";
 const versionPaths = [
   "apps/desktop/src-tauri/tauri.conf.json",
   "apps/desktop/src-tauri/Cargo.toml",
@@ -144,8 +144,8 @@ export function parseReleaseArgs(argv) {
 
 function printHelp() {
   console.log(`用法:
-  .\\release.ps1 [-Mode 1|2] [-Version 1.0.6] [-CommitMessage "..."] [-Notes "..."] [-NotesFile RELEASE_NOTES.md] [-SkipChecks] [-DryRun] [-Yes]
-  node .github/scripts/release.mjs [--mode 1|2] [--version 1.0.6] [--commit-message "..."] [--notes "..."] [--notes-file RELEASE_NOTES.md] [--skip-checks] [--dry-run] [--yes]
+  .\\release.ps1 [-Mode 1|2] [-Version 1.0.6] [-CommitMessage "..."] [-Notes "..."] [-NotesFile UPDATE_DRAFT.md] [-SkipChecks] [-DryRun] [-Yes]
+  node .github/scripts/release.mjs [--mode 1|2] [--version 1.0.6] [--commit-message "..."] [--notes "..."] [--notes-file UPDATE_DRAFT.md] [--skip-checks] [--dry-run] [--yes]
 
 模式:
   1  从 ${defaultReleaseNotesFile} 读取 CommitMessage 与 Notes（支持直接覆盖参数）→ 本地校验 → 改版本号 → 自动 commit 并推送到 origin/main

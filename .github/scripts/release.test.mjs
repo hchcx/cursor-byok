@@ -69,7 +69,7 @@ test("formats release commit subject and trimmed body", () => {
   });
 });
 
-test("parses CommitMessage and Notes sections from RELEASE_NOTES.md", () => {
+test("parses CommitMessage and Notes sections from a release draft", () => {
   const parsed = parseReleaseNotesFile(`<!-- 注释说明 -->\r\n\r\n## CommitMessage\r\nfeat: 新版发布\r\n\r\n## Notes\r\n### 更新内容\r\n\r\n- 修复问题 A\r\n- 优化性能 B\r\n`);
   assert.deepEqual(parsed, {
     commitMessage: "feat: 新版发布",
