@@ -6,6 +6,7 @@ mod conversation;
 mod inference;
 mod message;
 mod observability;
+pub(crate) mod pricing;
 mod projection;
 mod run;
 mod token_count;

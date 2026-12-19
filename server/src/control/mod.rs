@@ -5,6 +5,8 @@ mod harness;
 mod models;
 mod overview;
 mod plugins;
+mod pricing;
+mod providers;
 mod service;
 mod settings;
 
@@ -111,6 +113,8 @@ fn proxy_error(error: impl std::fmt::Display) -> Response<Body> {
 
 pub fn api_router(service: ControlService) -> Router {
     Router::new()
+        .merge(pricing::router())
+        .merge(providers::router())
         .route("/__byok-api__/api/promotions", get(ads::get))
         .route(
             "/__byok-api__/api/promotions/images/{file_name}",
@@ -224,6 +228,10 @@ pub fn api_router(service: ControlService) -> Router {
         .route(
             "/__byok-api__/api/settings/proxy",
             get(settings::get_proxy).put(settings::update_proxy),
+        )
+        .route(
+            "/__byok-api__/api/settings/agent-mode",
+            get(settings::get_agent_mode).put(settings::update_agent_mode),
         )
         .route(
             "/__byok-api__/api/settings/tab",

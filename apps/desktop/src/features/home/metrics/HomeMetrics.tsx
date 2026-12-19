@@ -1,5 +1,6 @@
 import { formatCompactInteger, formatInteger } from "../../../shared/utils/numberFormat";
-import { useAppStore } from "../../../shared/store/appStore";
+import type { UsagePrice } from "../../../shared/api";
+import { estimateNote, money, source, totals } from "../../billing/useBilling";
 import { Icon } from "../../../shared/ui/Icon";
 import { useTooltip, type TooltipAnchor } from "../../../shared/ui/Tooltip";
 import { informationOutlineIcon } from "../../../shared/ui/icons";
@@ -30,14 +31,6 @@ function calculateRate(numerator: number, denominator: number) {
   return denominator > 0 ? numerator / denominator : null;
 }
 
-function priceTokens(tokens: number, pricePerMillion: number) {
-  return (tokens / 1_000_000) * pricePerMillion;
-}
-
-function formatUSD(value: number) {
-  return `$${value.toFixed(2)}`;
-}
-
 function elementAnchor(element: HTMLElement): TooltipAnchor {
   return {
     contextElement: element,
@@ -59,8 +52,7 @@ function InfoTooltip({ content }: { content: string }) {
   ><Icon icon={informationOutlineIcon} size="1.1em" /></button>;
 }
 
-export function HomeMetrics({ data, refreshVersion = 0 }: { data: HomeMetricsData; refreshVersion?: number }) {
-  const { pricing } = useAppStore();
+export function HomeMetrics({ data, usage, refreshVersion = 0 }: { data: HomeMetricsData; usage?: UsagePrice[]; refreshVersion?: number }) {
   const inputTokens = Math.max(0, data.promptTokens - data.cacheReadTokens - data.cacheWriteTokens);
   const outputTokens = Math.max(0, data.tokenUsage - data.promptTokens);
   const defaultCacheHitRate = calculateRate(data.cacheReadTokens, data.cacheReadTokens + inputTokens);
@@ -69,14 +61,7 @@ export function HomeMetrics({ data, refreshVersion = 0 }: { data: HomeMetricsDat
     data.cacheReadTokens + data.cacheWriteTokens + inputTokens,
   );
   const successfulCallRate = calculateRate(data.successfulCalls, data.llmCalls);
-  const costs = {
-    input: priceTokens(inputTokens, pricing.input_per_million),
-    output: priceTokens(outputTokens, pricing.output_per_million),
-    cacheRead: priceTokens(data.cacheReadTokens, pricing.cache_read_per_million),
-    cacheWrite: priceTokens(data.cacheWriteTokens, pricing.cache_write_per_million),
-  };
-  const totalCost = costs.input + costs.output + costs.cacheRead + costs.cacheWrite;
-  const cacheCost = costs.cacheRead + costs.cacheWrite;
+  const total = totals(usage ?? []);
   const cacheTooltip = [
     t("当前：{rate}", { rate: formatRate(defaultCacheHitRate) }),
     t("公式：缓存读取 /（缓存读取 + 非缓存输入）"),
@@ -106,31 +91,9 @@ export function HomeMetrics({ data, refreshVersion = 0 }: { data: HomeMetricsDat
     t("缓存读写已计入提示词侧统计。"),
   ].join("\n");
   const costTooltip = [
-    t("按配置的 Token 价格估算。"),
-    t("缓存统计策略：默认口径（{rate}）", { rate: formatRate(defaultCacheHitRate) }),
-    "",
-    t("普通输入：{tokens} × ${price}/1M = {cost}", {
-      tokens: formatMetricValue(inputTokens),
-      price: pricing.input_per_million,
-      cost: formatUSD(costs.input),
-    }),
-    t("模型输出：{tokens} × ${price}/1M = {cost}", {
-      tokens: formatMetricValue(outputTokens),
-      price: pricing.output_per_million,
-      cost: formatUSD(costs.output),
-    }),
-    t("缓存读取：{tokens} × ${price}/1M = {cost}", {
-      tokens: formatMetricValue(data.cacheReadTokens),
-      price: pricing.cache_read_per_million,
-      cost: formatUSD(costs.cacheRead),
-    }),
-    t("缓存写入：{tokens} × ${price}/1M = {cost}", {
-      tokens: formatMetricValue(data.cacheWriteTokens),
-      price: pricing.cache_write_per_million,
-      cost: formatUSD(costs.cacheWrite),
-    }),
-    "",
-    t("合计：{cost}", { cost: formatUSD(totalCost) }),
+    estimateNote(),
+    t("已计价合计 {cost} · 未计价 {tokens} Token · 缺少用量 {calls} 次", { cost: money(total.usd), tokens: total.unknown.toLocaleString(), calls: total.missing }),
+    ...Array.from(new Set(usage?.map(source))),
   ].join("\n");
 
   return <div className={styles.scroller}>
@@ -159,8 +122,8 @@ export function HomeMetrics({ data, refreshVersion = 0 }: { data: HomeMetricsDat
       <article className={styles.metric}>
         <div className={styles.label}>{t("价值估算")}<InfoTooltip content={costTooltip} /></div>
         <div className={styles.body}>
-          <div className={styles.value} title={formatUSD(totalCost)}>{formatUSD(totalCost)}</div>
-          <div className={styles.secondary}>{t("缓存读写 {cost}", { cost: formatUSD(cacheCost) })}</div>
+          <div className={styles.value} title={money(total.usd)}>{usage ? money(total.usd) : "—"}</div>
+          <div className={styles.secondary}>{t("缓存读写 {cost}", { cost: money(total.cache) })}</div>
         </div>
       </article>
     </section>

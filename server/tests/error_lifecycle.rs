@@ -56,7 +56,279 @@ async fn abort_command_cancels_the_run_and_closes_output() {
 }
 
 #[tokio::test]
-async fn provider_failure_retries_from_the_current_checkpoint_without_hiding_partial_output() {
+async fn disconnect_preempts_an_already_queued_run() {
+    let (_directory, store) = fixtures::temp_store().await;
+    let provider = fake_provider::FakeProvider::default();
+    let assets =
+        PromptAssets::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("prompt/cursor"))
+            .unwrap();
+    let registry = TransportRegistry::new(
+        store.clone(),
+        Arc::new(provider.clone()),
+        PromptCompiler::new(assets),
+    );
+    let handle = registry.get_or_create("queued-disconnect").await.unwrap();
+    let mut output = handle.subscribe();
+    // On the current-thread runtime both sends fit before the actor is polled.
+    handle
+        .command(TransportCommand::Append {
+            seqno: 0,
+            message: Box::new(client_run()),
+        })
+        .await
+        .unwrap();
+    handle.disconnect().await;
+    let frame = tokio::time::timeout(std::time::Duration::from_secs(2), output.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let (flags, payload) = connect::decode_frames(&frame).unwrap().pop().unwrap();
+    assert_eq!(flags, connect::END_STREAM_FLAG);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&payload).unwrap()["error"]["code"],
+        "canceled"
+    );
+    assert!(output.recv().await.is_none());
+    assert!(provider.requests().is_empty());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM runs")
+            .fetch_one(store.pool())
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn initial_checkpoint_preserves_cancellation_and_write_failures() {
+    for (reason, code, status) in [
+        ("Canceled", "canceled", "cancelled"),
+        ("write failed: Canceled", "invalid_argument", "failed"),
+    ] {
+        let (_directory, store) = fixtures::temp_store().await;
+        let provider = fake_provider::FakeProvider::default();
+        let assets = PromptAssets::load(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("prompt/cursor"),
+        )
+        .unwrap();
+        let registry = TransportRegistry::new(
+            store.clone(),
+            Arc::new(provider.clone()),
+            PromptCompiler::new(assets),
+        );
+        let handle = registry.get_or_create("failed-request").await.unwrap();
+        let mut output = handle.subscribe();
+        let timeout = std::time::Duration::from_secs(10);
+        handle
+            .command(TransportCommand::Append {
+                seqno: 0,
+                message: Box::new(client_run()),
+            })
+            .await
+            .unwrap();
+        let frame = tokio::time::timeout(timeout, output.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let server = connect::decode_unary::<pb::AgentServerMessage>(&frame).unwrap();
+        let Some(pb::agent_server_message::Message::KvServerMessage(kv)) = server.message else {
+            panic!("expected initial checkpoint");
+        };
+        let Some(pb::kv_server_message::Message::SetBlobArgs(args)) = kv.message else {
+            panic!("expected blob write");
+        };
+        handle
+            .command(TransportCommand::Append {
+                seqno: 1,
+                message: Box::new(kv_result(
+                    kv.id,
+                    Some(pb::Error {
+                        message: reason.into(),
+                    }),
+                )),
+            })
+            .await
+            .unwrap();
+        let frame = tokio::time::timeout(timeout, output.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (flags, payload) = connect::decode_frames(&frame).unwrap().pop().unwrap();
+        assert_eq!(flags, connect::END_STREAM_FLAG);
+        let end: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(end["error"]["code"], code);
+        if status == "failed" {
+            let message = end["error"]["message"].as_str().unwrap();
+            assert!(
+                message.starts_with("KV SET ") && message.ends_with(reason),
+                "{message}"
+            );
+        }
+        assert_eq!(
+            tokio::time::timeout(timeout, output.recv()).await.unwrap(),
+            None
+        );
+        assert!(provider.requests().is_empty());
+        let blob = cursor_server::store::BlobId::from_bytes(&args.blob_id).unwrap();
+        assert_eq!(store.get_blob(&blob).await.unwrap(), Some(args.blob_data));
+        let stored: String = sqlx::query_scalar("SELECT status FROM runs")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        assert_eq!(stored, status);
+    }
+}
+
+#[tokio::test]
+async fn cancelled_preparation_context_and_blob_get_end_as_canceled() {
+    type PreparationReply =
+        Box<dyn Fn(pb::agent_server_message::Message) -> pb::agent_client_message::Message>;
+
+    let cases: Vec<(pb::AgentRunRequest, PreparationReply)> = vec![
+        (
+            pb::AgentRunRequest {
+                action: Some(pb::ConversationAction {
+                    request_context_parts: Some(pb::RequestContextPartReferences {
+                        rules_blob_id: vec![1; 32],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            Box::new(|server| {
+                let pb::agent_server_message::Message::ExecServerMessage(exec) = server else {
+                    panic!("expected context request");
+                };
+                assert_eq!(exec.id, 0);
+                pb::agent_client_message::Message::ExecClientMessage(pb::ExecClientMessage {
+                    message: Some(pb::exec_client_message::Message::RequestContextResult(
+                        pb::RequestContextResult {
+                            result: Some(pb::request_context_result::Result::Error(
+                                pb::RequestContextError {
+                                    error: "Canceled".into(),
+                                },
+                            )),
+                        },
+                    )),
+                    ..Default::default()
+                })
+            }),
+        ),
+        (
+            pb::AgentRunRequest {
+                action: Some(pb::ConversationAction {
+                    request_context_parts: Some(pb::RequestContextPartReferences {
+                        rules_blob_id: vec![1; 32],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            Box::new(|server| {
+                let pb::agent_server_message::Message::ExecServerMessage(exec) = server else {
+                    panic!("expected context request");
+                };
+                assert_eq!(exec.id, 0);
+                pb::agent_client_message::Message::ExecClientControlMessage(
+                    pb::ExecClientControlMessage {
+                        message: Some(pb::exec_client_control_message::Message::Throw(
+                            pb::ExecClientThrow {
+                                error: "Canceled".into(),
+                                ..Default::default()
+                            },
+                        )),
+                    },
+                )
+            }),
+        ),
+        (
+            pb::AgentRunRequest {
+                conversation_state: Some(pb::ConversationStateStructure {
+                    root_prompt_messages_json: vec![vec![2; 32]],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            Box::new(|server| {
+                let pb::agent_server_message::Message::KvServerMessage(kv) = server else {
+                    panic!("expected Blob GET");
+                };
+                pb::agent_client_message::Message::KvClientMessage(pb::KvClientMessage {
+                    id: kv.id,
+                    message: Some(pb::kv_client_message::Message::GetBlobResult(
+                        pb::GetBlobResult {
+                            error: Some(pb::Error {
+                                message: "Canceled".into(),
+                            }),
+                            blob_data: None,
+                        },
+                    )),
+                })
+            }),
+        ),
+    ];
+
+    for (index, (request, reply)) in cases.into_iter().enumerate() {
+        let (_directory, store) = fixtures::temp_store().await;
+        let provider = fake_provider::FakeProvider::default();
+        let assets = PromptAssets::load(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("prompt/cursor"),
+        )
+        .unwrap();
+        let registry = TransportRegistry::new(
+            store,
+            Arc::new(provider.clone()),
+            PromptCompiler::new(assets),
+        );
+        let handle = registry
+            .get_or_create(&format!("prep-cancel-{index}"))
+            .await
+            .unwrap();
+        let mut output = handle.subscribe();
+        let timeout = std::time::Duration::from_secs(10);
+        handle
+            .command(TransportCommand::Append {
+                seqno: 0,
+                message: Box::new(pb::AgentClientMessage {
+                    message: Some(pb::agent_client_message::Message::RunRequest(request)),
+                }),
+            })
+            .await
+            .unwrap();
+        let frame = tokio::time::timeout(timeout, output.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let server = connect::decode_unary::<pb::AgentServerMessage>(&frame).unwrap();
+        handle
+            .command(TransportCommand::Append {
+                seqno: 1,
+                message: Box::new(pb::AgentClientMessage {
+                    message: Some(reply(server.message.unwrap())),
+                }),
+            })
+            .await
+            .unwrap();
+        let frame = tokio::time::timeout(timeout, output.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (flags, payload) = connect::decode_frames(&frame).unwrap().pop().unwrap();
+        assert_eq!(flags, connect::END_STREAM_FLAG);
+        let end: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(end["error"]["code"], "canceled");
+        assert_eq!(
+            tokio::time::timeout(timeout, output.recv()).await.unwrap(),
+            None
+        );
+        assert!(provider.requests().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn partial_provider_failure_preserves_text_and_closes_the_tool_once_without_replay() {
     let (_directory, store) = fixtures::temp_store().await;
     let provider = fake_provider::FakeProvider::default();
     provider.push_results(vec![
@@ -108,17 +380,17 @@ async fn provider_failure_retries_from_the_current_checkpoint_without_hiding_par
 
     let mut seqno = 1;
     let mut text = String::new();
-    let mut failed_tool_completed = false;
+    let mut failed_tool_completions = 0;
     loop {
-        let frame = tokio::time::timeout(std::time::Duration::from_secs(60), output.recv())
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), output.recv())
             .await
             .unwrap()
             .unwrap();
         let (flags, payload) = connect::decode_frames(&frame).unwrap().pop().unwrap();
         if flags & connect::END_STREAM_FLAG != 0 {
             assert_eq!(
-                serde_json::from_slice::<serde_json::Value>(&payload).unwrap(),
-                serde_json::json!({})
+                serde_json::from_slice::<serde_json::Value>(&payload).unwrap()["error"]["code"],
+                "unavailable"
             );
             break;
         }
@@ -143,7 +415,8 @@ async fn provider_failure_retries_from_the_current_checkpoint_without_hiding_par
                         if completed.call_id == "failed-tool" =>
                     {
                         let tool = completed.tool_call.expect("failed tool completion");
-                        failed_tool_completed = tool.completed_at_ms.is_some();
+                        assert!(tool.completed_at_ms.is_some());
+                        failed_tool_completions += 1;
                     }
                     _ => {}
                 }
@@ -152,26 +425,56 @@ async fn provider_failure_retries_from_the_current_checkpoint_without_hiding_par
         }
     }
 
-    assert_eq!(text, "partial completed");
-    assert!(
-        failed_tool_completed,
-        "failed attempt must terminate its partial tool card"
-    );
-    let requests = provider.requests();
-    assert_eq!(requests.len(), 2);
-    assert_eq!(requests[0], requests[1]);
+    assert_eq!(text, "partial ");
+    assert_eq!(failed_tool_completions, 1);
+    assert_eq!(provider.requests().len(), 1);
+    assert_eq!(output.recv().await, None);
     let messages = store
         .load_current_messages(&cursor_server::model::ConversationId::new(
             "protocol-failed-conversation",
         ))
         .await
         .unwrap();
-    assert!(messages.iter().any(|message| {
+    assert!(!messages.iter().any(|message| {
         matches!(&message.content, MessageContent::Assistant { text, .. } if text == "completed")
     }));
     assert!(!messages.iter().any(|message| {
         matches!(&message.content, MessageContent::Assistant { text, .. } if text.contains("partial"))
     }));
+}
+
+#[tokio::test]
+async fn provider_failure_before_output_retries_the_same_request() {
+    let (_directory, store) = fixtures::temp_store().await;
+    let provider = fake_provider::FakeProvider::default();
+    provider.push_error(Error::Provider("stream disconnected".into()));
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "retry".into(),
+        },
+        ModelEvent::TextStart,
+        ModelEvent::TextDelta("completed".into()),
+        ModelEvent::TextEnd,
+        ModelEvent::Done(FinishReason::Stop),
+    ]);
+    let prepared = prepared_run(&store, "retry-request").await;
+    let (port, mut session, handle) = run::channel(prepared.run_id.clone(), 32);
+    let engine = RunEngine::new(store, Arc::new(provider.clone()));
+    let (outcome, (terminal, attempts)) =
+        tokio::time::timeout(std::time::Duration::from_secs(12), async {
+            tokio::join!(
+                engine.run(prepared, port, handle.cancellation()),
+                drive_engine(&mut session, &handle, false)
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(terminal, outcome);
+    assert_eq!(attempts, [1]);
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0], requests[1]);
 }
 
 #[tokio::test]
@@ -602,34 +905,56 @@ async fn newer_run_request_on_one_bidi_stream_replaces_the_active_run() {
 }
 
 #[tokio::test]
+async fn child_links_to_active_parent_and_tool_without_taking_ownership() {
+    assert_parent_association(
+        "child-request",
+        Some(TransportParent {
+            request_id: "parent-request".into(),
+            tool_call_id: "task-card".into(),
+        }),
+        Some("explore"),
+        true,
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn parent_request_does_not_need_to_resolve_to_an_active_run() {
-    assert_run_starts_without_parent_dependency(
+    assert_parent_association(
         "finished-parent-request",
         Some(TransportParent {
             request_id: "already-finished-parent".into(),
             tool_call_id: "original-tool-call".into(),
         }),
         None,
+        false,
     )
     .await;
 }
 
 #[tokio::test]
 async fn subagent_type_does_not_require_parent_metadata() {
-    assert_run_starts_without_parent_dependency(
+    assert_parent_association(
         "parentless-subagent-request",
         None,
         Some("generalPurpose"),
+        false,
     )
     .await;
 }
 
-async fn assert_run_starts_without_parent_dependency(
+async fn assert_parent_association(
     request_id: &str,
     parent: Option<TransportParent>,
     subagent_type_name: Option<&str>,
+    active_parent: bool,
 ) {
     let (_directory, store) = fixtures::temp_store().await;
+    if active_parent {
+        let mut prepared = prepared_run(&store, "parent-run").await;
+        prepared.cursor_request_id = Some("parent-request".into());
+        store.claim_run(&prepared).await.unwrap();
+    }
     let provider = fake_provider::FakeProvider::default();
     provider.push(vec![
         ModelEvent::Start {
@@ -703,7 +1028,25 @@ async fn assert_run_starts_without_parent_dependency(
     .fetch_one(store.pool())
     .await
     .unwrap();
-    assert_eq!(row, ("root".into(), None, None));
+    if active_parent {
+        assert_eq!(
+            row,
+            (
+                "subagent".into(),
+                Some("parent-run".into()),
+                Some("task-card".into())
+            )
+        );
+        assert_eq!(
+            store
+                .active_run_for_cursor_request("parent-request")
+                .await
+                .unwrap(),
+            Some(RunId::new("parent-run"))
+        );
+    } else {
+        assert_eq!(row, ("root".into(), None, None));
+    }
 }
 
 #[tokio::test]
@@ -918,12 +1261,16 @@ fn protocol_client_run(text: &str, message_id: &str) -> pb::AgentClientMessage {
 }
 
 fn kv_ack(id: u32) -> pb::AgentClientMessage {
+    kv_result(id, None)
+}
+
+fn kv_result(id: u32, error: Option<pb::Error>) -> pb::AgentClientMessage {
     pb::AgentClientMessage {
         message: Some(pb::agent_client_message::Message::KvClientMessage(
             pb::KvClientMessage {
                 id,
                 message: Some(pb::kv_client_message::Message::SetBlobResult(
-                    pb::SetBlobResult { error: None },
+                    pb::SetBlobResult { error },
                 )),
             },
         )),

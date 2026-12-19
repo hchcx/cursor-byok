@@ -152,7 +152,12 @@ impl Provider for AnthropicProvider {
                                 thinking_signatures.insert(index, String::new());
                                 yield ModelEvent::ThinkingStart;
                             }
-                            "redacted_thinking" => thinking_blocks.push(block.clone()),
+                            "redacted_thinking" => {
+                                thinking_blocks.push(block.clone());
+                                if let Some(data) = block.get("data").and_then(Value::as_str).filter(|data| !data.is_empty()) {
+                                    yield ModelEvent::RedactedThinking(data.into());
+                                }
+                            }
                             "tool_use" => {
                                 saw_tool = true;
                                 yield ModelEvent::ToolCallStart {
@@ -292,6 +297,10 @@ fn close_anthropic_block(
                     "thinking": thinking,
                     "signature": signature,
                 }));
+                return vec![
+                    ModelEvent::ThinkingSignature(signature),
+                    ModelEvent::ThinkingEnd,
+                ];
             }
             vec![ModelEvent::ThinkingEnd]
         }
@@ -312,6 +321,25 @@ fn apply_model(body: &mut Value, model: &crate::model::ModelSpec) -> Result<()> 
     }
     if let Some(effort) = &model.reasoning.effort {
         object.insert("output_config".into(), json!({"effort":effort}));
+    }
+    let thinking_active = model.reasoning.enabled
+        || matches!(
+            model
+                .extra_params
+                .pointer("/thinking/type")
+                .and_then(Value::as_str),
+            Some("enabled" | "adaptive")
+        );
+    if !thinking_active {
+        if let Some(temperature) = model.temperature {
+            object.insert("temperature".into(), json!(temperature));
+        }
+        if let Some(top_p) = model.top_p {
+            object.insert("top_p".into(), json!(top_p));
+        }
+    }
+    if !model.stop_sequences.is_empty() {
+        object.insert("stop_sequences".into(), json!(model.stop_sequences));
     }
     Ok(())
 }

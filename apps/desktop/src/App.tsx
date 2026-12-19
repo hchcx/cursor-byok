@@ -8,6 +8,9 @@ import { AppLayout } from "./shell/AppLayout";
 import { CallsPage } from "./features/calls/CallsPage";
 import { CallDetailsPage } from "./features/calls/CallDetailsPage";
 import { CursorSettingsPage } from "./features/models/CursorSettingsPage";
+import { BillingPage } from "./features/billing/BillingPage";
+import { QuotasPage } from "./features/billing/QuotasPage";
+import { useAutomaticPrices } from "./features/billing/useBilling";
 import { HomePage } from "./features/home/HomePage";
 import { PluginManagementPage } from "./features/plugins/PluginManagementPage";
 import { SettingsPage } from "./features/settings/SettingsPage";
@@ -17,6 +20,7 @@ import { updateStore } from "./shared/store/updateStore";
 const AUTO_UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1_000;
 
 export function App() {
+  useAutomaticPrices();
   return (
     <TooltipProvider>
       <HashRouter>
@@ -25,6 +29,8 @@ export function App() {
           <Route element={<AppFrame />}>
             <Route element={<AppLayout />}>
               <Route index element={<HomePage />} />
+              <Route path="billing" element={<BillingPage />} />
+              <Route path="quotas" element={<QuotasPage />} />
               <Route path="calls" element={<CallsPage />} />
               <Route path="harness/cursor" element={<CursorSettingsPage />} />
               <Route path="plugins" element={<PluginManagementPage />} />

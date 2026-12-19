@@ -18,21 +18,14 @@ use crate::{
 use super::{is_valid_response_event, FinishReason, ModelEvent};
 
 pub(crate) fn recorded_headers(
-    config: &crate::config::ProviderConfig,
+    _config: &crate::config::ProviderConfig,
     defaults: &[(&str, &str)],
 ) -> serde_json::Value {
     let mut output = serde_json::Map::new();
     for (name, value) in defaults {
         output.insert((*name).into(), (*value).into());
     }
-    for (name, value) in &config.custom_headers {
-        if crate::model::is_sensitive_header(name.as_str()) {
-            continue;
-        }
-        if let Ok(value) = value.to_str() {
-            output.insert(name.as_str().into(), value.into());
-        }
-    }
+    // Custom header names are arbitrary; no denylist can distinguish every credential.
     serde_json::Value::Object(output)
 }
 
@@ -111,6 +104,10 @@ const MAX_BUFFER_AGE: std::time::Duration = std::time::Duration::from_millis(50)
 
 impl CallRecorder {
     pub async fn start(store: Store, mut call: NewLlmCall) -> Result<Self> {
+        if call.provider_type != crate::model::ProviderType::Plugin {
+            call.provider_url = crate::model::public_url(&call.provider_url);
+            call.request_url = crate::model::public_url(&call.request_url);
+        }
         call.detailed = store.detailed_logging().await?;
         store.start_llm_call(&call).await?;
         Ok(Self {

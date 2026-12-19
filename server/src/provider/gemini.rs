@@ -513,6 +513,15 @@ fn gemini_generation_config(
     if let Some(max) = model.max_output_tokens.or(route_max_output_tokens) {
         config.insert("maxOutputTokens".into(), json!(max));
     }
+    if let Some(temperature) = model.temperature {
+        config.insert("temperature".into(), json!(temperature));
+    }
+    if let Some(top_p) = model.top_p {
+        config.insert("topP".into(), json!(top_p));
+    }
+    if !model.stop_sequences.is_empty() {
+        config.insert("stopSequences".into(), json!(model.stop_sequences));
+    }
     if let Some(thinking) = gemini_thinking_config(model) {
         config.insert("thinkingConfig".into(), thinking);
     }

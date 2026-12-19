@@ -18,6 +18,7 @@ use crate::{
         },
         transport::{OrderedInbox, TransportHandle},
     },
+    model::{RunKind, SubagentKind},
     run::{CommandResult, RunEngine, RunHandle, RunPhase},
 };
 
@@ -84,8 +85,12 @@ impl ConversationRuntime {
             let mut waiting_for_action = false;
             let mut background_wake = None;
             let mut latest_checkpoint = None;
+            let disconnect = handle.disconnect_token();
             loop {
-                if (waiting_for_action || draining) && background_wake.is_some() {
+                if !disconnect.is_cancelled()
+                    && (waiting_for_action || draining)
+                    && background_wake.is_some()
+                {
                     if let Some(previous) = current.as_ref() {
                         let action = background_wake
                             .take()
@@ -127,7 +132,9 @@ impl ConversationRuntime {
                         .await;
                     }
                 }
-                let command = if draining {
+                let command = if disconnect.is_cancelled() {
+                    TransportCommand::Disconnect
+                } else if draining {
                     if !handle.admissions_drained() {
                         tokio::select! {
                             command = receiver.recv() => match command {
@@ -188,6 +195,12 @@ impl ConversationRuntime {
                         }
                     }
                 };
+                // Disconnect invalidates even commands queued before the cancellation.
+                let command = if disconnect.is_cancelled() {
+                    TransportCommand::Disconnect
+                } else {
+                    command
+                };
                 match command {
                     TransportCommand::Disconnect => {
                         handle.mark_disconnected();
@@ -246,6 +259,9 @@ impl ConversationRuntime {
                     }
                     TransportCommand::Append { seqno, message } => {
                         for (_seqno, message) in inbox.push(seqno, *message) {
+                            if disconnect.is_cancelled() {
+                                break;
+                            }
                             {
                                 match message.message {
                                     Some(pb::agent_client_message::Message::RunRequest(
@@ -356,13 +372,7 @@ impl ConversationRuntime {
                                             }
                                             Some(Message::Throw(throw)) => {
                                                 if context_sync
-                                                    .handle_throw(
-                                                        throw.id,
-                                                        format!(
-                                                            "Cursor request context failed: {}",
-                                                            throw.error
-                                                        ),
-                                                    )
+                                                    .handle_throw(throw.id, throw.error.clone())
                                                     .await
                                                 {
                                                     continue;
@@ -800,20 +810,47 @@ fn spawn_run_request(
                 if generation.superseded.is_cancelled() {
                     return;
                 }
-                tracing::error!(
-                    request_id = handle.request_id(),
-                    %error,
-                    "failed to prepare Cursor Run"
-                );
+                let finish = if matches!(error, crate::Error::Cancelled) {
+                    TransportFinish::Cancelled
+                } else {
+                    tracing::error!(
+                        request_id = handle.request_id(),
+                        %error,
+                        "failed to prepare Cursor Run"
+                    );
+                    TransportFinish::Failed(error)
+                };
                 let _ = handle
                     .command(TransportCommand::RunFinished {
                         generation: generation.id,
-                        finish: RunFinish::Transport(TransportFinish::Failed(error)),
+                        finish: RunFinish::Transport(finish),
                     })
                     .await;
                 return;
             }
         };
+        // A child is independent when the parent has already closed. Never wait for it.
+        if let Some(parent) = handle
+            .parent()
+            .filter(|parent| parent.request_id != handle.request_id())
+        {
+            if let Ok(Some(parent_run_id)) = dependencies
+                .store
+                .active_run_for_cursor_request(&parent.request_id)
+                .await
+            {
+                let kind = match request.subagent_type_name.as_deref() {
+                    None | Some("" | "generalPurpose") => SubagentKind::GeneralPurpose,
+                    Some(name) => SubagentKind::Named(name.to_owned()),
+                };
+                prepared.kind = RunKind::Subagent {
+                    parent_run_id,
+                    parent_tool_call_id: parent.tool_call_id.clone(),
+                    kind,
+                    background: false,
+                };
+            }
+        }
         checkpoint.configure(
             prepared.model.model_id.clone(),
             prepared.model.context_window_tokens,

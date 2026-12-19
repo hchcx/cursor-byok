@@ -1,4 +1,7 @@
 //! Accepts ordered Cursor Bidi append requests and routes them by request_id.
+use std::borrow::Cow;
+
+use bytes::Bytes;
 use prost::Message;
 
 use crate::{
@@ -6,6 +9,10 @@ use crate::{
         conversation::TransportCommand,
         protocol::{
             events,
+            inference::{
+                run_inference_client_message::Message as InferenceClientPayload,
+                RunInferenceClientMessage, RunInferenceRunRequest,
+            },
             proto::{agent::v1 as agent, aiserver::v1 as ai},
         },
         transport::{TransportParent, TransportRegistry},
@@ -153,33 +160,81 @@ fn history_image_count(history: &agent::ConversationHistory) -> usize {
         .sum()
 }
 
-pub fn decode(request: &ai::BidiAppendRequest) -> Result<DecodedAppend> {
-    let request_id = request
+pub fn request_id(request: &ai::BidiAppendRequest) -> Result<&str> {
+    request
         .request_id
         .as_ref()
         .map(|id| id.request_id.as_str())
         .filter(|id| !id.is_empty())
-        .ok_or_else(|| Error::Protocol("BidiAppend request_id is required".into()))?;
-    // Cursor 3.32.24 sends the AgentClientMessage either as hex in `data`
-    // (3.20.x behavior) or as raw bytes in `data_binary` when the
-    // `bidi_append_binary_encoding_disabled` kill switch is off. Both carry the
-    // same unframed protobuf payload, so accept whichever field is present.
-    let hex_payload;
-    let payload: &[u8] = if !request.data_binary.is_empty() {
-        &request.data_binary
-    } else if !request.data.is_empty() {
-        hex_payload = hex::decode(&request.data)
-            .map_err(|error| Error::Protocol(format!("invalid BidiAppend hex: {error}")))?;
-        &hex_payload
-    } else {
+        .ok_or_else(|| Error::Protocol("BidiAppend request_id is required".into()))
+}
+
+pub fn decode_inference_run_request(
+    request: &ai::BidiAppendRequest,
+) -> Option<(Bytes, RunInferenceRunRequest)> {
+    if request.append_seqno != 0 {
+        return None;
+    }
+    let bytes = payload(request).ok()?;
+    let message = RunInferenceClientMessage::decode(bytes.as_ref()).ok()?;
+    let InferenceClientPayload::RunRequest(run_request) = message.message? else {
+        return None;
+    };
+    if uuid::Uuid::parse_str(&run_request.conversation_id).is_err() {
+        return None;
+    }
+    Some((Bytes::copy_from_slice(bytes.as_ref()), run_request))
+}
+
+pub fn is_inference_resume(request: &ai::BidiAppendRequest) -> bool {
+    if request.append_seqno != 0 {
+        return false;
+    }
+    let Ok(bytes) = payload(request) else {
+        return false;
+    };
+    let Ok(message) = RunInferenceClientMessage::decode(bytes.as_ref()) else {
+        return false;
+    };
+    matches!(message.message, Some(InferenceClientPayload::Resume(_)))
+}
+
+#[cfg(test)]
+pub fn is_inference_run(request: &ai::BidiAppendRequest) -> bool {
+    decode_inference_run_request(request).is_some()
+}
+
+pub fn payload_bytes(request: &ai::BidiAppendRequest) -> Result<Bytes> {
+    let raw = payload(request)?;
+    Ok(Bytes::copy_from_slice(raw.as_ref()))
+}
+
+pub(super) fn payload(request: &ai::BidiAppendRequest) -> Result<Cow<'_, [u8]>> {
+    if !request.data_binary.is_empty() {
+        if !request.data.is_empty() {
+            return Err(Error::Protocol(
+                "BidiAppend cannot contain both data and data_binary".into(),
+            ));
+        }
+        return Ok(Cow::Borrowed(&request.data_binary));
+    }
+    hex::decode(&request.data)
+        .map(Cow::Owned)
+        .map_err(|error| Error::Protocol(format!("invalid BidiAppend hex: {error}")))
+}
+
+pub fn decode(request: &ai::BidiAppendRequest) -> Result<DecodedAppend> {
+    let request_id = request_id(request)?;
+    let payload = payload(request)?;
+    if payload.is_empty() {
         return Err(Error::Protocol(
             "BidiAppend contains no AgentClientMessage".into(),
         ));
-    };
+    }
     Ok(DecodedAppend {
         request_id: request_id.into(),
         seqno: request.append_seqno,
-        message: agent::AgentClientMessage::decode(payload)?,
+        message: agent::AgentClientMessage::decode(payload.as_ref())?,
     })
 }
 

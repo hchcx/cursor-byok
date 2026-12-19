@@ -21,22 +21,23 @@ use crate::{
     local_app::CursorHarness,
     model::{
         ContentPart, CursorRunTraceArtifact, CursorRunTraceSummary, LlmCallRequest,
-        LlmCallResponseChunk, LlmCallSummary, ModelConfig, ModelConfigInput, ModelInvocation,
-        ModelRequest, ModelSpec, ModelType, Overview, ProjectedContent, ProjectedMessage,
-        PromptSpec, ProviderType, Role,
+        LlmCallResponseChunk, LlmCallSummary, ModelConfig, ModelInvocation, ModelRequest,
+        ModelSpec, ModelType, Overview, ProjectedContent, ProjectedMessage, PromptSpec,
+        ProviderType, Role,
     },
     plugin::{PluginDescriptor, PluginRegistry, PluginRuntime, PluginRuntimeStatus},
     provider::{is_valid_response_event, ModelEvent, Provider},
     store::{
-        CommitSettings, DesktopSettings, ExternalApiSettings, PortSettings, ProxySettings,
-        ProxySettingsInput, StatisticsStorage, Store, TabSettings, TokenPricingSettings,
+        CommitSettings, DesktopSettings, ExternalApiSettings, ModelEdit, PortSettings,
+        ProxySettings, ProxySettingsInput, StatisticsStorage, Store, TabSettings,
+        TokenPricingSettings,
     },
     Error, Result,
 };
 
 #[derive(Clone)]
 pub struct ControlService {
-    store: Store,
+    pub(super) store: Store,
     cursor_harness: CursorHarness,
     provider: Arc<dyn Provider>,
     plugin_runtime: PluginRuntime,
@@ -383,8 +384,8 @@ impl ControlService {
             .await
     }
 
-    pub async fn create_models(&self, models: &[ModelConfigInput]) -> Result<Vec<ModelConfig>> {
-        self.store.create_models(models).await
+    pub(crate) async fn create_models(&self, models: &[ModelEdit]) -> Result<Vec<ModelConfig>> {
+        self.store.create_model_edits(models, false).await
     }
 
     pub async fn reorder_models(&self, model_hashes: &[String]) -> Result<Vec<ModelConfig>> {
@@ -395,12 +396,12 @@ impl ControlService {
         self.store.delete_model(model_hash).await
     }
 
-    pub async fn update_model(
+    pub(crate) async fn update_model(
         &self,
         model_hash: &str,
-        input: &ModelConfigInput,
+        input: &ModelEdit,
     ) -> Result<ModelConfig> {
-        self.store.update_model(model_hash, input).await
+        self.store.update_model_edit(model_hash, input).await
     }
 
     pub async fn set_model_enabled(&self, model_hash: &str, enabled: bool) -> Result<ModelConfig> {
@@ -656,6 +657,10 @@ impl ControlService {
             },
         )
         .await
+        .map_err(|error| match error {
+            Error::Http(source) => Error::Http(source.without_url()),
+            other => other,
+        })
     }
 
     pub async fn import_v0049_models(&self) -> Result<LegacyModelImportResult> {
@@ -698,7 +703,8 @@ impl ControlService {
             .llm_calls(limit)
             .await?
             .into_iter()
-            .map(|call| {
+            .map(|mut call| {
+                redact_recorded_endpoint(&mut call);
                 let route = call_route(&call.run_id);
                 CallSummary {
                     call,
@@ -720,11 +726,21 @@ impl ControlService {
     }
 
     pub async fn call(&self, call_id: &str) -> Result<CallDetail> {
-        if let Some(call) = self.store.llm_call(call_id).await? {
+        if let Some(mut call) = self.store.llm_call(call_id).await? {
+            redact_recorded_endpoint(&mut call);
+            let mut request = self.store.llm_call_request(call_id).await?;
+            if call.provider_type != "plugin" {
+                // Older histories could contain custom headers with arbitrary names.
+                if let Some(headers) = request.as_mut().and_then(|r| r.headers.as_object_mut()) {
+                    headers.retain(|name, _| {
+                        matches!(name.as_str(), "content-type" | "anthropic-version")
+                    });
+                }
+            }
             let cursor_trace = self.cursor_trace_detail(&call.run_id).await?;
             let route = call_route(&call.run_id);
             return Ok(CallDetail {
-                request: self.store.llm_call_request(call_id).await?,
+                request,
                 response_chunks: self.store.llm_call_chunks(call_id).await?,
                 call: CallSummary {
                     call,
@@ -892,6 +908,13 @@ impl ControlService {
         settings: TokenPricingSettings,
     ) -> Result<TokenPricingSettings> {
         self.store.set_pricing_settings(settings).await
+    }
+}
+
+fn redact_recorded_endpoint(call: &mut LlmCallSummary) {
+    if call.provider_type != "plugin" {
+        call.provider_url = crate::model::public_url(&call.provider_url);
+        call.request_url = crate::model::public_url(&call.request_url);
     }
 }
 
@@ -1125,7 +1148,7 @@ async fn openai_models_at(
     let body: serde_json::Value = response.json().await?;
     if !status.is_success() {
         return Err(Error::Provider(format!(
-            "model discovery failed ({status}): {body}"
+            "model discovery failed ({status})"
         )));
     }
     Ok(model_ids(body.get("data").unwrap_or(&body)))
@@ -1173,7 +1196,7 @@ async fn anthropic_models_at(
         let body: serde_json::Value = response.json().await?;
         if !status.is_success() {
             return Err(Error::Provider(format!(
-                "model discovery failed ({status}): {body}"
+                "model discovery failed ({status})"
             )));
         }
         found.extend(model_ids(body.get("data").unwrap_or(&body)));
@@ -1231,7 +1254,7 @@ async fn gemini_models(
         let body: serde_json::Value = response.json().await?;
         if !status.is_success() {
             return Err(Error::Provider(format!(
-                "model discovery failed ({status}): {body}"
+                "model discovery failed ({status})"
             )));
         }
         found.extend(

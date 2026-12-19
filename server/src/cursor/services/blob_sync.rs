@@ -109,6 +109,7 @@ impl BlobSynchronizer {
                 result: sender,
             },
         );
+        let cancellation = self.inner.handle.disconnect_token();
         if let Err(error) = self.inner.handle.emit(&pb::AgentServerMessage {
             ttft_breakdown: None,
             message: Some(pb::agent_server_message::Message::KvServerMessage(
@@ -125,13 +126,20 @@ impl BlobSynchronizer {
             )),
         }) {
             self.inner.set_requests.lock().await.remove(&id);
-            return Err(error);
+            return Err(if cancellation.is_cancelled() {
+                Error::Cancelled
+            } else {
+                error
+            });
         }
-        let cancellation = self.inner.handle.disconnect_token();
         let result = tokio::select! {
             result = receiver => result.map_err(|_| Error::Protocol("KV SET response channel closed".into()))?,
             _ = cancellation.cancelled() => Err(Error::Cancelled),
             _ = tokio::time::sleep(SET_TIMEOUT) => Err(Error::Protocol(format!("KV SET timed out: {}", blob_id.to_base64()))),
+        };
+        let result = match result {
+            Err(_) if cancellation.is_cancelled() => Err(Error::Cancelled),
+            result => result,
         };
         if result.is_err() {
             self.inner.set_requests.lock().await.remove(&id);
@@ -164,7 +172,8 @@ impl BlobSynchronizer {
                 result: sender,
             },
         );
-        self.inner.handle.emit(&pb::AgentServerMessage {
+        let cancellation = self.inner.handle.disconnect_token();
+        if let Err(error) = self.inner.handle.emit(&pb::AgentServerMessage {
             ttft_breakdown: None,
             message: Some(pb::agent_server_message::Message::KvServerMessage(
                 pb::KvServerMessage {
@@ -177,12 +186,22 @@ impl BlobSynchronizer {
                     )),
                 },
             )),
-        })?;
-        let cancellation = self.inner.handle.disconnect_token();
+        }) {
+            self.inner.get_requests.lock().await.remove(&id);
+            return Err(if cancellation.is_cancelled() {
+                Error::Cancelled
+            } else {
+                error
+            });
+        }
         let result = tokio::select! {
             result = receiver => result.map_err(|_| Error::Protocol("KV GET response channel closed".into()))?,
             _ = cancellation.cancelled() => Err(Error::Cancelled),
             _ = tokio::time::sleep(GET_TIMEOUT) => Err(Error::Protocol(format!("KV GET timed out: {}", blob_id.to_base64()))),
+        };
+        let result = match result {
+            Err(_) if cancellation.is_cancelled() => Err(Error::Cancelled),
+            result => result,
         };
         if result.is_err() {
             self.inner.get_requests.lock().await.remove(&id);
@@ -247,6 +266,10 @@ impl BlobSynchronizer {
             Some(pb::kv_client_message::Message::SetBlobResult(result)) => {
                 if let Some(pending) = self.inner.set_requests.lock().await.remove(&message.id) {
                     if let Some(error) = result.error {
+                        if super::context_sync::is_cursor_cancellation(&error.message) {
+                            let _ = pending.result.send(Err(Error::Cancelled));
+                            return Ok(());
+                        }
                         tracing::error!(
                             request_id = self.request_id(),
                             kv_id = message.id,
@@ -281,7 +304,9 @@ impl BlobSynchronizer {
             Some(pb::kv_client_message::Message::GetBlobResult(result)) => {
                 if let Some(pending) = self.inner.get_requests.lock().await.remove(&message.id) {
                     let value = if let Some(error) = result.error {
-                        Err(Error::Protocol(format!("KV GET: {}", error.message)))
+                        Err(super::context_sync::sync_error(error.message, |message| {
+                            format!("KV GET: {message}")
+                        }))
                     } else if let Some(data) = result.blob_data {
                         let actual = BlobId::digest(&data);
                         if actual != pending.blob_id {

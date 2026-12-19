@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import type { ModelInput, ModelType } from "../../shared/api";
+import type { Model, ModelInput, ModelType, ProviderConnection } from "../../shared/api";
 import { defaultCustomHeadersText } from "../../shared/utils/modelDefaults";
 import { modelPresets, presetEndpoint, trimTrailingSlash, type ModelPreset } from "../../shared/utils/modelPresets";
 import { Button } from "../../shared/ui/Button";
@@ -75,7 +75,9 @@ export const emptyCursorModelDraft = (): CursorModelDraft => ({
   backupKeys: { mode: "replace", count: 0, replace: false, text: "" },
 });
 
-export function CursorModelEditor({ draft, modelOptions, discovering, onChange, onDiscover, backupKeysWarning }: {
+export function CursorModelEditor({ providers, editing, draft, modelOptions, discovering, onChange, onDiscover, backupKeysWarning }: {
+  providers: ProviderConnection[];
+  editing: Model | null;
   draft: CursorModelDraft;
   modelOptions: string[];
   discovering: boolean;
@@ -136,8 +138,12 @@ export function CursorModelEditor({ draft, modelOptions, discovering, onChange, 
     if (!Number.isFinite(parsed)) return 0;
     return Math.min(1024, Math.max(0, parsed));
   };
-  const canDiscover = Boolean(draft.model.base_url.trim() && draft.model.api_key.trim())
-    && !(draft.model.type === "gemini" && draft.model.use_full_url);
+  const shared = providers.find((item) => item.id === draft.model.provider_id);
+  const detaching = Boolean(editing?.provider_id && !draft.model.provider_id);
+  const storedHeaders = editing?.custom_headers.__stored__ === "[redacted]" ? JSON.stringify(editing.custom_headers, null, 2) : null;
+  const standalone = !draft.model.provider_id && !detaching;
+  const canDiscover = !detaching && Boolean(shared || (draft.model.base_url.trim() && (editing || draft.model.api_key.trim())))
+    && !(draft.model.type === "gemini" && (shared?.use_full_url ?? draft.model.use_full_url));
   // 选中预设后，把该服务商已知的模型 id 并入下拉，方便直接选（仍可用「获取模型」发现）
   // Gemini 原生协议没有第三方预设。用 const 保存窄化后的类型，避免回调里重新放宽为 ModelType。
   const presetType = draft.model.type === "gemini" ? null : draft.model.type;
@@ -203,7 +209,13 @@ export function CursorModelEditor({ draft, modelOptions, discovering, onChange, 
   };
 
   return <div className={styles.editor}>
-    <CursorPresetChips type={draft.model.type} baseUrl={draft.model.base_url} onPick={applyPreset} />
+    {(providers.length > 0 || editing?.provider_id) && <FormField label={t("供应商连接")} hint={detaching ? t("保存解绑后恢复独立配置；若之前没有独立配置，则复制当前连接。") : shared ? t("共享地址、请求头和密钥池。并发上限按供应商的每把密钥计算。") : undefined}>
+      <Select ariaLabel={t("供应商连接")} value={draft.model.provider_id || ""} options={[
+        { value: "", label: t("独立配置") },
+        ...providers.map((item) => ({ value: item.id, label: `${item.name} · ${item.base_url}` })),
+      ]} onChange={(provider_id) => setModel({ provider_id })} />
+    </FormField>}
+    {standalone && <CursorPresetChips type={draft.model.type} baseUrl={draft.model.base_url} onPick={applyPreset} />}
     <div className={styles.grid}>
       <FormField label={t("模型类型")}><Select ariaLabel={t("模型类型")} value={draft.providerId} options={providerOptions} onChange={setProvider} /></FormField>
       {draft.model.type === "openai" && <FormField label={t("请求协议")} hint={t("只决定请求与响应的格式，不会改变请求地址。")}> <Select ariaLabel={t("请求协议")} value={draft.model.openai_endpoint} options={[
@@ -211,16 +223,18 @@ export function CursorModelEditor({ draft, modelOptions, discovering, onChange, 
         { value: "/v1/chat/completions", label: "Chat Completions API" },
       ]} onChange={(openai_endpoint) => setModel({ openai_endpoint })} /></FormField>}
 
+      {standalone && <>
       <div className={styles.urlField}>
         <FormField label={draft.model.use_full_url ? t("完整请求 URL") : t("服务器地址")} hint={draft.model.use_full_url ? t("系统会原样使用此地址，不追加或修改请求路径。") : t("系统会根据请求协议自动追加标准端点路径。")}> <TextInput placeholder={requestUrlPlaceholder} value={draft.model.base_url} onChange={(event) => setModel({ base_url: event.target.value })} /></FormField>
         <Checkbox checked={draft.model.use_full_url} label={t("使用完整请求地址")} onChange={(use_full_url) => setModel({ use_full_url })} />
       </div>
-      <FormField label="API Key" hint={t("访问模型服务所需的密钥。")}> <SecretTextInput placeholder="sk-xxxxxx" autoComplete="off" value={draft.model.api_key} onChange={(event) => setModel({ api_key: event.target.value })} /></FormField>
+      <FormField label="API Key" hint={t("访问模型服务所需的密钥。")}> <SecretTextInput placeholder={editing ? t("留空保持不变") : "sk-xxxxxx"} autoComplete="off" value={draft.model.api_key} onChange={(event) => setModel({ api_key: event.target.value })} /></FormField>
       <BackupKeysField
         value={draft.backupKeys}
         warning={backupKeysWarning}
         onChange={(backupKeys) => onChange({ ...draft, backupKeys })}
       />
+      </>}
 
       <FormField label={t("模型名称")} hint={t("可以直接输入模型标识，也可以读取接口返回的模型列表。")}><Combobox ref={modelCombobox} value={draft.model.model_id} options={combinedOptions} placeholder="gpt-5" append={<Button className={styles.discoverButton} disabled={discovering || !canDiscover} onClick={() => void discoverModels()}>{discovering ? t("获取中…") : t("获取模型")}</Button>} onChange={(model_id) => setModel({ model_id, display_name: draft.model.display_name || model_id })} /></FormField>
       <FormField label={t("显示名称")} hint={t("仅用于界面展示，不会改变发送给模型服务的模型名称。")}> <TextInput placeholder={t("例如：主力模型")} value={draft.model.display_name} onChange={(event) => setModel({ display_name: event.target.value })} /></FormField>
@@ -236,7 +250,7 @@ export function CursorModelEditor({ draft, modelOptions, discovering, onChange, 
         <FormField label={draft.model.type === "gemini" ? t("思考强度") : t("推理强度")}> <Select ariaLabel={draft.model.type === "gemini" ? t("思考强度") : t("推理强度")} value={draft.model.reasoning_effort ?? ""} options={effortOptions(true)} onChange={(value) => setModel({ reasoning_effort: value || null })} /></FormField>
       </>}
 
-      <FormField className={styles.fullWidth} label={t("每密钥并发上限")} hint={t("0 表示不限，范围 0–1024。")}> <TextInput type="number" min={0} max={1024} step={1} placeholder="0" value={draft.model.max_concurrency_per_key ?? 0} onChange={(event) => setModel({ max_concurrency_per_key: concurrencyValue(event.target.value) })} /></FormField>
+      {standalone && <FormField className={styles.fullWidth} label={t("每密钥并发上限")} hint={t("0 表示不限，范围 0–1024。")}> <TextInput type="number" min={0} max={1024} step={1} placeholder="0" value={draft.model.max_concurrency_per_key ?? 0} onChange={(event) => setModel({ max_concurrency_per_key: concurrencyValue(event.target.value) })} /></FormField>}
 
       <div className={`${styles.fullWidth} ${styles.jsonOption}`}>
         <label>
@@ -246,13 +260,14 @@ export function CursorModelEditor({ draft, modelOptions, discovering, onChange, 
         <span className={styles.backupKeysHint}>{t("仅在手动测试得到明确的单密钥结果时自动停用；默认关闭。")}</span>
       </div>
 
-      <ToggleJsonField
+      {standalone && <ToggleJsonField
         label={t("自定义 Headers")}
+        stored={storedHeaders}
         enabled={draft.model.custom_headers_enabled}
         text={draft.customHeadersText}
         onEnabledChange={(custom_headers_enabled) => setModel({ custom_headers_enabled })}
         onTextChange={(customHeadersText) => onChange({ ...draft, customHeadersText })}
-      />
+      />}
       {draft.model.type === "openai" && <ToggleJsonField
         label={t("OpenAI 额外参数")}
         enabled={draft.model.openai_extra_params_enabled}
@@ -271,7 +286,8 @@ export function CursorModelEditor({ draft, modelOptions, discovering, onChange, 
   </div>;
 }
 
-function ToggleJsonField({ label, enabled, text, onEnabledChange, onTextChange }: {
+function ToggleJsonField({ label, enabled, text, stored, onEnabledChange, onTextChange }: {
+  stored?: string | null;
   label: string;
   enabled: boolean;
   text: string;
@@ -280,7 +296,8 @@ function ToggleJsonField({ label, enabled, text, onEnabledChange, onTextChange }
 }) {
   return <div className={`${styles.fullWidth} ${styles.jsonOption}`}>
     <label><span>{label}</span><Switch label={label} checked={enabled} onChange={onEnabledChange} /></label>
-    {enabled && <JsonEditor ariaLabel={label} value={text} onChange={onTextChange} />}
+    {enabled && stored && <Checkbox label={t("替换已保存的请求头")} checked={stored !== text} onChange={(replace) => onTextChange(replace ? "{}" : stored)} />}
+    {enabled && stored !== text && <JsonEditor ariaLabel={label} value={text} onChange={onTextChange} />}
   </div>;
 }
 
@@ -329,7 +346,7 @@ function BackupKeysField({ value, warning, onChange }: {
 }
 
 /** 独立 Web 控制台无法读取原值，只保留整体替换写入；保存为空表示清空全部备用密钥。 */
-function ReplaceBackupKeysField({ value, warning, onChange }: {
+export function ReplaceBackupKeysField({ value, warning, onChange }: {
   value: Extract<BackupKeysDraft, { mode: "replace" }>;
   warning: string | null;
   onChange: (value: BackupKeysDraft) => void;

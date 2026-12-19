@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { CatalogSettings } from "./CatalogSettings";
+import { billingChanged } from "../billing/useBilling";
 import type { TokenPricingSettings } from "../../shared/api";
 import { appStore, DEFAULT_TOKEN_PRICING, useAppStore } from "../../shared/store/appStore";
 import { Button } from "../../shared/ui/Button";
@@ -29,7 +31,7 @@ function formatPrice(value: number) {
 
 function parsePrice(value: string, label: string) {
   const price = Number(value);
-  if (!Number.isFinite(price) || price < 0) {
+  if (!value.trim() || !Number.isFinite(price) || price < 0) {
     throw new Error(t("{label}必须是非负数", { label }));
   }
   return price;
@@ -71,6 +73,7 @@ export function PricingSettingsCard() {
       const next = toSettings(draft);
       if (await appStore.updatePricingSettings(next)) {
         setEditing(false);
+        billingChanged();
         message(t("定价设置已保存"));
       }
     } catch (cause) {
@@ -99,7 +102,7 @@ export function PricingSettingsCard() {
   return (
     <TitledCard title={t("Token 定价")} action={action}>
       <div className={styles.content}>
-        <small>{t("用于首页价值估算的 Token 单价，单位：美元 / 百万 Token。")}</small>
+        <CatalogSettings />
         {editing ? (
           <div className={styles.customFields}>
             <FormField label={t("输入价格（$/1M）")}>

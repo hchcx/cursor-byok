@@ -25,7 +25,7 @@ where
 {
     let response = tokio::select! {
         _ = cancellation.cancelled() => return Ok(Attempt::Cancelled),
-        response = build().send() => response,
+        response = build().send() => response.map_err(reqwest::Error::without_url),
     }?;
     if let Some(recorder) = recorder {
         recorder
@@ -58,7 +58,7 @@ where
             retry_after,
         });
     }
-    let bytes = bytes?;
+    let bytes = bytes.map_err(reqwest::Error::without_url)?;
     let message = format!("{label} {status}: {}", String::from_utf8_lossy(&bytes));
     // 只有 401/403/404 且响应体是官方错误对象时才保留结构化分类；
     // 其余状态或纯文本错误继续使用普通供应商错误，绝不根据文案推断。

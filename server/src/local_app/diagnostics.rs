@@ -24,6 +24,7 @@ pub(crate) struct ProxyDiagnostics(Arc<Mutex<Capture>>);
 
 #[derive(Default)]
 struct Capture {
+    last_catalog: Option<CatalogDelivery>,
     enabled: bool,
     generation: u64,
     observations: VecDeque<ProxyObservation>,
@@ -31,6 +32,7 @@ struct Capture {
 
 #[derive(Serialize)]
 pub(crate) struct ProxySnapshot {
+    last_catalog: Option<CatalogDelivery>,
     enabled: bool,
     observations: Vec<ProxyObservation>,
 }
@@ -43,6 +45,13 @@ struct ProxyObservation {
     format: &'static str,
     status: u16,
     response_headers_ms: u64,
+}
+
+// Ephemeral delivery indicator, independent of opt-in detailed observations.
+#[derive(Clone, Copy, Serialize)]
+struct CatalogDelivery {
+    at_ms: i64,
+    count: usize,
 }
 
 struct Pending {
@@ -58,6 +67,7 @@ impl ProxyDiagnostics {
     pub(crate) fn snapshot(&self) -> ProxySnapshot {
         let capture = self.0.lock();
         ProxySnapshot {
+            last_catalog: capture.last_catalog,
             enabled: capture.enabled,
             observations: capture.observations.iter().rev().cloned().collect(),
         }
@@ -140,8 +150,20 @@ pub(crate) async fn observe(
     request: Request,
     next: Next,
 ) -> Response {
+    let via_proxy = request.headers().contains_key(UPSTREAM_URL_HEADER);
     let capture = diagnostics.begin(&request);
     let response = next.run(request).await;
+    if via_proxy && response.status().is_success() {
+        if let Some(count) = response
+            .extensions()
+            .get::<crate::cursor::services::model_catalog::CatalogCount>()
+        {
+            diagnostics.0.lock().last_catalog = Some(CatalogDelivery {
+                at_ms: crate::store::now_ms(),
+                count: count.0,
+            });
+        }
+    }
     if let Some(capture) = capture {
         diagnostics.complete(capture, response.status().as_u16());
     }
@@ -151,6 +173,7 @@ pub(crate) async fn observe(
 fn operation(path: &str) -> Option<&'static str> {
     match path {
         "/agent.v1.AgentService/RunSSE" => Some("RunSSE"),
+        "/aiserver.v1.InferenceService/RunInferenceSSE" => Some("RunInferenceSSE"),
         "/aiserver.v1.BidiService/BidiAppend" => Some("BidiAppend"),
         "/aiserver.v1.AiService/AvailableModels" => Some("AvailableModels"),
         "/agent.v1.AgentService/GetUsableModels" | "/aiserver.v1.AiService/GetUsableModels" => {

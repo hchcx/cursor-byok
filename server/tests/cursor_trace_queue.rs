@@ -80,7 +80,14 @@ async fn trace_producers_do_not_wait_for_sqlite_and_artifacts_stay_ordered() {
                 .cursor_trace_artifacts("trace-queue-order")
                 .await
                 .unwrap();
-            if artifacts.len() == 64 {
+            // The final artifact and terminal status are committed separately.
+            if artifacts.len() == 64
+                && store
+                    .cursor_trace("trace-queue-order")
+                    .await
+                    .unwrap()
+                    .is_some_and(|trace| trace.status == "completed")
+            {
                 break artifacts;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;

@@ -6,10 +6,7 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::{
-    model::{ModelConfig, ModelConfigInput},
-    Result,
-};
+use crate::{model::ModelConfig, store::ModelEdit, Result};
 
 use super::{
     ControlService, DiscoveredModels, LegacyModelImportPreview, LegacyModelImportResult,
@@ -18,7 +15,7 @@ use super::{
 
 #[derive(Deserialize)]
 pub struct SaveModels {
-    pub models: Vec<ModelConfigInput>,
+    pub models: Vec<ModelEdit>,
 }
 
 #[derive(Deserialize)]
@@ -63,7 +60,7 @@ pub async fn remove(
 pub async fn update(
     State(service): State<ControlService>,
     Path(model_hash): Path<String>,
-    Json(input): Json<ModelConfigInput>,
+    Json(input): Json<ModelEdit>,
 ) -> Result<Json<ModelConfig>> {
     Ok(Json(service.update_model(&model_hash, &input).await?))
 }
@@ -95,10 +92,23 @@ pub async fn cancel(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize)]
+pub struct Discovery {
+    #[serde(flatten)]
+    input: ModelDiscoveryInput,
+    provider_id: Option<String>,
+    model_hash: Option<String>,
+}
 pub async fn discover(
     State(service): State<ControlService>,
-    Json(input): Json<ModelDiscoveryInput>,
+    Json(request): Json<Discovery>,
 ) -> Result<Json<DiscoveredModels>> {
+    let mut input = request.input;
+    if let Some(id) = request.provider_id.filter(|id| !id.is_empty()) {
+        input = service.store.provider_discovery(&id, input.model_type)?;
+    } else if let Some(hash) = request.model_hash {
+        service.store.restore_discovery(&hash, &mut input)?;
+    }
     Ok(Json(service.discover_models(&input).await?))
 }
 

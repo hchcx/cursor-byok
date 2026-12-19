@@ -38,6 +38,7 @@ pub struct ModelCycleFailure {
     pub partial_reasoning: String,
     pub usage: Option<Usage>,
     pub retryable: bool,
+    pub(super) output_started: bool,
     pub(super) rate_limit: Option<RateLimit>,
 }
 
@@ -47,9 +48,25 @@ struct OpenTool {
 }
 
 pub async fn consume_model_cycle(
+    stream: ProviderStream,
+    client: &mpsc::Sender<RunEvent>,
+    cancellation: &CancellationToken,
+) -> std::result::Result<ModelCycleResult, Box<ModelCycleFailure>> {
+    let mut output_started = false;
+    consume_stream(stream, client, cancellation, &mut output_started)
+        .await
+        .map_err(|mut failure| {
+            failure.output_started = output_started;
+            failure.retryable &= !output_started && !cancellation.is_cancelled();
+            failure
+        })
+}
+
+async fn consume_stream(
     mut stream: ProviderStream,
     client: &mpsc::Sender<RunEvent>,
     cancellation: &CancellationToken,
+    output_started: &mut bool,
 ) -> std::result::Result<ModelCycleResult, Box<ModelCycleFailure>> {
     let mut model_call_id = None;
     let mut text = String::new();
@@ -79,18 +96,16 @@ pub async fn consume_model_cycle(
                 ));
             }
         };
-        let Some(next) = next else {
-            if cancellation.is_cancelled() {
-                interrupt_cycle(client, text_open, thinking_started.take()).await;
-                return Err(failure(
-                    RunFailure::Client("run was cancelled".into()),
-                    text,
-                    reasoning,
-                    usage,
-                ));
-            }
-            break;
-        };
+        if cancellation.is_cancelled() {
+            interrupt_cycle(client, text_open, thinking_started.take()).await;
+            return Err(failure(
+                RunFailure::Client("run was cancelled".into()),
+                text,
+                reasoning,
+                usage,
+            ));
+        }
+        let Some(next) = next else { break };
         let event = match next {
             Ok(event) => event,
             Err(crate::Error::ProviderRateLimited {
@@ -98,20 +113,22 @@ pub async fn consume_model_cycle(
                 retry_after,
             }) => {
                 return Err(Box::new(ModelCycleFailure {
+                    retryable: finish.is_none() && !is_permanent_rejection(&message),
                     failure: RunFailure::Provider(message),
-                    retryable: text.is_empty()
-                        && reasoning.is_empty()
-                        && !text_open
-                        && thinking_started.is_none()
-                        && tools.is_empty()
-                        && finish.is_none(),
+                    output_started: false,
                     partial_text: text,
                     partial_reasoning: reasoning,
                     usage,
                     rate_limit: Some(RateLimit { retry_after }),
                 }));
             }
+            Err(error @ crate::Error::ProviderRejected(_)) => {
+                return Err(terminal_failure(error.into(), text, reasoning, usage));
+            }
             Err(error) => {
+                if matches!(error, crate::Error::Cancelled) {
+                    cancellation.cancel();
+                }
                 return Err(failure(error.into(), text, reasoning, usage));
             }
         };
@@ -123,6 +140,11 @@ pub async fn consume_model_cycle(
                 usage,
             ));
         }
+        // A completed block still counts: a later EOF must not replay a tool card or text.
+        *output_started |= matches!(
+            &event,
+            ModelEvent::TextStart | ModelEvent::ThinkingStart | ModelEvent::ToolCallStart { .. }
+        );
         let result = match event {
             ModelEvent::Start { model_call_id: id } => {
                 if model_call_id.replace(id).is_some() {
@@ -174,6 +196,7 @@ pub async fn consume_model_cycle(
                     send(client, RunEvent::ThinkingDelta(delta)).await
                 }
             }
+            ModelEvent::ThinkingSignature(_) | ModelEvent::RedactedThinking(_) => Ok(()),
             ModelEvent::ThinkingEnd => {
                 if let Some(started) = thinking_started.take() {
                     send(
@@ -402,7 +425,11 @@ fn failure(
 ) -> Box<ModelCycleFailure> {
     let retryable = match &failure {
         RunFailure::Protocol(_) => true,
-        RunFailure::Provider(message) if is_rejected_request(message) => false,
+        RunFailure::Provider(message)
+            if is_rejected_request(message) || is_permanent_rejection(message) =>
+        {
+            false
+        }
         RunFailure::Provider(_) => true,
         RunFailure::Store(_) | RunFailure::Client(_) => false,
     };
@@ -412,8 +439,42 @@ fn failure(
         partial_reasoning,
         usage,
         retryable,
+        output_started: false,
         rate_limit: None,
     })
+}
+
+fn is_permanent_rejection(message: &str) -> bool {
+    let normalized = message.to_ascii_lowercase().replace(['-', ' '], "_");
+    [
+        "invalid_request_error",
+        "invalid_prompt",
+        "invalid_value",
+        "content_filter",
+        "content_policy",
+        "content_safety",
+        "safety_filter",
+        "safety_violation",
+        "safety_policy",
+        "moderation_blocked",
+        "blocked_by_policy",
+        "content_was_blocked",
+        "this_content_was_flagged_for_possible_cybersecurity_risk",
+        "unsupported_country",
+        "unsupported_region",
+        "user_location_is_not_supported",
+        "not_available_in_your_region",
+        "not_available_in_your_country",
+        "no_credits_remaining",
+        "insufficient_quota",
+        "quota_exhausted",
+        "quota_exceeded",
+        "exceeded_your_current_quota",
+        "billing_hard_limit",
+        "usage_limit_reached",
+    ]
+    .iter()
+    .any(|marker| normalized.contains(marker))
 }
 
 /// A rejected request (wrong key, unknown model, malformed or oversized body)
@@ -443,6 +504,7 @@ fn terminal_failure(
         partial_reasoning,
         usage,
         retryable: false,
+        output_started: false,
         rate_limit: None,
     })
 }
@@ -528,6 +590,68 @@ mod tests {
         let result = cycle.await.unwrap().unwrap();
         assert_eq!(result.usage, Some(usage));
         assert!(event_rx.try_recv().is_err(), "usage must be forwarded once");
+    }
+
+    #[tokio::test]
+    async fn policy_and_structured_errors_do_not_retry_without_output() {
+        for error in [
+            crate::Error::ProviderRejected(crate::error::ProviderRejection {
+                status: 403,
+                error_type: None,
+                error_code: Some("invalid_api_key".into()),
+                message: "rejected".into(),
+            }),
+            crate::Error::Provider("response failed: content_policy_violation".into()),
+            crate::Error::ProviderRateLimited {
+                message: "429: insufficient_quota".into(),
+                retry_after: None,
+            },
+        ] {
+            let (events, _rx) = mpsc::channel(4);
+            let failure = consume_model_cycle(
+                Box::pin(tokio_stream::iter([Err(error)])),
+                &events,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+            assert!(!failure.retryable);
+        }
+    }
+
+    #[tokio::test]
+    async fn closed_thinking_and_tool_blocks_prevent_retry_on_eof() {
+        for block in [
+            vec![
+                ModelEvent::ThinkingStart,
+                ModelEvent::ThinkingDelta("thought".into()),
+                ModelEvent::ThinkingEnd,
+            ],
+            vec![
+                ModelEvent::ToolCallStart {
+                    index: 0,
+                    call_id: "call".into(),
+                    name: "Read".into(),
+                },
+                ModelEvent::ToolCallEnd { index: 0 },
+            ],
+        ] {
+            let stream = std::iter::once(ModelEvent::Start {
+                model_call_id: "attempt".into(),
+            })
+            .chain(block)
+            .map(Ok);
+            let (events, _rx) = mpsc::channel(4);
+            let failure = consume_model_cycle(
+                Box::pin(tokio_stream::iter(stream)),
+                &events,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+            assert!(!failure.retryable);
+            assert!(failure.output_started);
+        }
     }
 
     #[test]

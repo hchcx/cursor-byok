@@ -16,7 +16,7 @@ pub(crate) struct CheckpointJob {
     pub kind: CheckpointKind,
     pub presentation: PendingSteps,
     pub context_tokens: Option<u64>,
-    pub ready: Option<oneshot::Sender<std::result::Result<(), String>>>,
+    pub ready: Option<oneshot::Sender<Result<()>>>,
 }
 
 pub(crate) enum CheckpointKind {
@@ -43,9 +43,16 @@ pub(crate) struct FinalCheckpoints {
 }
 
 pub(crate) struct CheckpointWorker {
-    pub jobs: mpsc::Sender<CheckpointJob>,
+    jobs: mpsc::Sender<CheckpointJob>,
     pub failures: mpsc::Receiver<Error>,
     task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for CheckpointWorker {
+    fn drop(&mut self) {
+        // A superseded generation must not publish after its output has gone away.
+        self.task.abort();
+    }
 }
 
 impl CheckpointWorker {
@@ -120,11 +127,14 @@ impl CheckpointWorker {
                 };
 
                 if let Err(error) = result {
-                    if let Some(ready) = ready {
-                        let _ = ready.send(Err(error.to_string()));
+                    if !matches!(error, Error::Cancelled) {
+                        tracing::error!(%error, "failed to build or publish Cursor checkpoint");
                     }
-                    tracing::error!(%error, "failed to build or publish Cursor checkpoint");
-                    let _ = failures.send(error).await;
+                    if let Some(ready) = ready {
+                        let _ = ready.send(Err(error));
+                    } else {
+                        let _ = failures.send(error).await;
+                    }
                     break;
                 }
                 if let Some(ready) = ready {
@@ -137,6 +147,30 @@ impl CheckpointWorker {
             failures: failure_receiver,
             task,
         }
+    }
+
+    pub async fn submit(&mut self, job: CheckpointJob) -> Result<()> {
+        self.jobs
+            .send(job)
+            .await
+            .map_err(|_| self.failure("checkpoint worker closed"))
+    }
+
+    pub async fn submit_and_wait<T>(
+        &mut self,
+        job: CheckpointJob,
+        result: oneshot::Receiver<Result<T>>,
+    ) -> Result<T> {
+        self.submit(job).await?;
+        result
+            .await
+            .map_err(|_| self.failure("checkpoint worker stopped"))?
+    }
+
+    fn failure(&mut self, fallback: &str) -> Error {
+        self.failures
+            .try_recv()
+            .unwrap_or_else(|_| Error::Protocol(fallback.into()))
     }
 
     pub fn abort(&self) {

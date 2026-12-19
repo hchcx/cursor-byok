@@ -218,6 +218,14 @@ fn read_proxy_settings(value: &str) -> ProxySettingsSecret {
     })
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentMode {
+    #[default]
+    FollowClient,
+    Traditional,
+}
+
 impl Store {
     pub async fn external_api_settings(&self) -> Result<ExternalApiSettings> {
         let value = sqlx::query_scalar::<_, String>(
@@ -443,6 +451,32 @@ impl Store {
         let mut settings = self.port_settings().await?;
         settings.proxy_port = port;
         self.set_port_settings(settings).await
+    }
+
+    pub async fn agent_mode(&self) -> Result<AgentMode> {
+        let value = sqlx::query_scalar::<_, String>(
+            "SELECT value_json FROM service_settings WHERE setting_key = ?",
+        )
+        .bind("agent_mode")
+        .fetch_optional(&self.pool)
+        .await?;
+        value
+            .map(|value| serde_json::from_str(&value).map_err(Into::into))
+            .unwrap_or_else(|| Ok(AgentMode::default()))
+    }
+
+    pub async fn set_agent_mode(&self, settings: AgentMode) -> Result<()> {
+        let value_json = serde_json::to_string(&settings)?;
+        let _write = self.writes.lock().await;
+        sqlx::query(
+            "INSERT INTO service_settings(setting_key, value_json, updated_at_ms) VALUES (?, ?, ?) ON CONFLICT(setting_key) DO UPDATE SET value_json = excluded.value_json, updated_at_ms = excluded.updated_at_ms",
+        )
+        .bind("agent_mode")
+        .bind(value_json)
+        .bind(now_ms())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     pub async fn desktop_settings(&self) -> Result<DesktopSettings> {

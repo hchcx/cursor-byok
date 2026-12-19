@@ -1,4 +1,6 @@
-import type { CallDetail } from "../../shared/api";
+import { useCallback } from "react";
+import { money, source, useBillingData } from "../billing/useBilling";
+import { billingApi, type CallDetail } from "../../shared/api";
 import { JsonEditor } from "../../shared/ui/JsonEditor";
 import { Tabs, type TabItem } from "../../shared/ui/Tabs";
 import styles from "./CallDetails.module.scss";
@@ -8,6 +10,8 @@ const timing = (value: number | null) => value == null ? "-" : `${value} ms`;
 
 export function CallDetails({ detail }: { detail: CallDetail }) {
   const { call, request, response_chunks: chunks, cursor_trace: cursorTrace } = detail;
+  const { data } = useBillingData(useCallback(() => billingApi.usage({ call_id: call.call_id }), [call.call_id]));
+  const estimate = data?.[0];
   const responseBody = chunks.map((chunk) => chunk.data).join("");
   const responseBytes = chunks.reduce((total, chunk) => total + chunk.byte_count, 0);
   const fields: Array<[string, string | number]> = [
@@ -34,6 +38,9 @@ export function CallDetails({ detail }: { detail: CallDetail }) {
     ["TTFB", timing(call.ttfb_ms)],
     ["TTFR", timing(call.ttfr_ms)],
     ["TTFT", timing(call.ttft_ms)],
+    [t("估算费用（非实付）"), money(estimate?.usd)],
+    [t("单价来源与更新时间"), source(estimate)],
+    [t("非缓存输入"), estimate?.tokens[0] ?? "—"],
     ["Input Token", show(call.input_tokens)],
     ["Output Token", show(call.output_tokens)],
     ["Total Token", show(call.total_tokens)],

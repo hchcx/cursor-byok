@@ -9,6 +9,8 @@ export const DEFAULT_TOKEN_PRICING: TokenPricingSettings = {
   cache_write_per_million: 6.25,
 };
 
+type SidebarPage = "billing" | "quotas";
+
 export type AppSnapshot = {
   models: Model[];
   calls: LlmCall[];
@@ -18,6 +20,7 @@ export type AppSnapshot = {
   pricing: TokenPricingSettings;
   busy: boolean;
   error: string | null;
+  sidebarVisibility: Record<SidebarPage, boolean>;
   theme: ThemeId;
   cursorHarness: CursorHarnessStatus | null;
   cursorBusy: boolean;
@@ -29,6 +32,18 @@ const savedTheme = (): ThemeId => {
   const saved = localStorage.getItem("cursor-byok.theme");
   return isThemeId(saved) ? saved : "default-dark";
 };
+
+function sidebarStorageKey(page: SidebarPage) {
+  return `cursor-byok.sidebar.${page}`;
+}
+
+function loadSidebarVisibility(page: SidebarPage) {
+  try {
+    return localStorage.getItem(sidebarStorageKey(page)) !== "false";
+  } catch {
+    return true;
+  }
+}
 
 let snapshot: AppSnapshot = {
   models: [],
@@ -53,6 +68,7 @@ let snapshot: AppSnapshot = {
   pricing: DEFAULT_TOKEN_PRICING,
   busy: false,
   error: null,
+  sidebarVisibility: { billing: loadSidebarVisibility("billing"), quotas: loadSidebarVisibility("quotas") },
   theme: savedTheme(),
   cursorHarness: null,
   cursorBusy: false,
@@ -284,6 +300,14 @@ export const appStore = {
       update({ error: cause instanceof Error ? cause.message : String(cause) });
       return false;
     }
+  },
+  setSidebarVisibility(page: SidebarPage, visible: boolean) {
+    try {
+      localStorage.setItem(sidebarStorageKey(page), String(visible));
+    } catch {
+      // Keep the preference for this session if storage is unavailable.
+    }
+    update({ sidebarVisibility: { ...snapshot.sidebarVisibility, [page]: visible } });
   },
   selectTheme(theme: ThemeId) {
     localStorage.setItem("cursor-byok.theme", theme);

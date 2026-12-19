@@ -1,11 +1,11 @@
-//! Enforces Conversation ownership during concurrent writes.
+//! Stores content-addressed blobs and their dependency edges.
 use base64::{engine::general_purpose::STANDARD, Engine};
 use sha2::{Digest, Sha256};
 use sqlx::{Row, Sqlite, Transaction};
 
 use crate::{Error, Result};
 
-use super::{now_ms, Store};
+use super::{compression, now_ms, Store};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BlobId([u8; 32]);
@@ -59,9 +59,11 @@ impl Store {
         data: &[u8],
         edges: &[BlobEdge],
     ) -> Result<()> {
-        sqlx::query("INSERT OR IGNORE INTO blobs(blob_id, data, created_at_ms) VALUES (?, ?, ?)")
+        let encoded = compression::encode(data)?;
+        sqlx::query("INSERT OR IGNORE INTO blobs(blob_id, data, encoding, created_at_ms) VALUES (?, ?, ?, ?)")
             .bind(blob_id.as_bytes().as_slice())
-            .bind(data)
+            .bind(encoded.data.as_ref())
+            .bind(encoded.encoding)
             .bind(now_ms())
             .execute(&mut **tx)
             .await?;
@@ -79,11 +81,12 @@ impl Store {
     }
 
     pub async fn get_blob(&self, blob_id: &BlobId) -> Result<Option<Vec<u8>>> {
-        Ok(sqlx::query("SELECT data FROM blobs WHERE blob_id = ?")
+        sqlx::query("SELECT data, encoding FROM blobs WHERE blob_id = ?")
             .bind(blob_id.as_bytes().as_slice())
             .fetch_optional(&self.pool)
             .await?
-            .map(|row| row.get(0)))
+            .map(|row| compression::decode(row.try_get("data")?, row.try_get("encoding")?))
+            .transpose()
     }
 
     pub async fn blob_closure(&self, roots: &[BlobId]) -> Result<Vec<BlobId>> {

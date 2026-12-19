@@ -145,6 +145,13 @@ impl NativeForwarder {
         let logged_headers = upstream_headers
             .iter()
             .filter(|(name, _)| !crate::model::is_sensitive_header(name.as_str()))
+            .filter(|(name, _)| {
+                !model.custom_headers.as_object().is_some_and(|headers| {
+                    headers
+                        .keys()
+                        .any(|key| key.trim().eq_ignore_ascii_case(name.as_str()))
+                })
+            })
             .filter_map(|(name, value)| {
                 value
                     .to_str()
@@ -166,7 +173,7 @@ impl NativeForwarder {
         {
             Ok(response) => response,
             Err(error) => {
-                let error = Error::Http(error);
+                let error = Error::Http(error.without_url());
                 recorder.failed(&error).await?;
                 return Err(error);
             }
@@ -184,7 +191,7 @@ impl NativeForwarder {
             let bytes = match response.bytes().await {
                 Ok(bytes) => bytes,
                 Err(error) => {
-                    let error = Error::Http(error);
+                    let error = Error::Http(error.without_url());
                     recorder.failed(&error).await?;
                     return Err(error);
                 }
@@ -240,7 +247,7 @@ impl NativeForwarder {
                     Ok(Some(Ok(chunk))) => chunk,
                     Ok(None) => break,
                     Ok(Some(Err(error))) => {
-                        let error = Error::Http(error);
+                        let error = Error::Http(error.without_url());
                         recorder.failed(&error).await?;
                         Err::<Bytes, Error>(error)?
                     }

@@ -1,3 +1,5 @@
+import { AgentModeCard } from "./AgentModeCard";
+import { GatewaySettingsCard } from "./GatewaySettingsCard";
 import { useEffect, useState } from "react";
 import { api, type ProxySettings, type ProxySettingsInput, type StatisticsStorage, type StatisticsStorageScope, type TabSettings } from "../../shared/api";
 import { PageContent } from "../../shell/layout/PageContent";
@@ -13,6 +15,7 @@ import { Checkbox } from "../../shared/ui/Checkbox";
 import { ConfirmDialog } from "../../shared/ui/ConfirmDialog";
 import { FormField, TextInput } from "../../shared/ui/FormControls";
 import { Select } from "../../shared/ui/Select";
+import { Switch } from "../../shared/ui/Switch";
 import { TitledCard } from "../../shared/ui/TitledCard";
 import { setLocalePreference, useI18n, type LocalePreference } from "../../i18n/store";
 import { useMessage } from "../../shared/ui/message";
@@ -22,7 +25,7 @@ import { themeOptions } from "../../shared/theme/theme";
 import styles from "./SettingsPage.module.scss";
 
 export function SettingsPage() {
-  const { detailed, ports, theme } = useAppStore();
+  const { detailed, ports, sidebarVisibility, theme } = useAppStore();
   const { preference, locale } = useI18n();
   const message = useMessage();
   const [proxyPort, setProxyPort] = useState(String(ports.proxy_port));
@@ -195,6 +198,16 @@ export function SettingsPage() {
     : t("仅删除请求、响应和追踪附件等详细内容，保留调用汇总、统计指标和配置。");
   const content = (
     <div className={styles.page}>
+      <TitledCard title={t("侧栏显示")}>
+        <div className={styles.settingRow}>
+          <strong>{t("月度费用")}</strong>
+          <Switch label={t("显示月度费用")} checked={sidebarVisibility.billing} onChange={(visible) => appStore.setSidebarVisibility("billing", visible)} />
+        </div>
+        <div className={styles.settingRow}>
+          <strong>{t("网关配额")}</strong>
+          <Switch label={t("显示网关配额")} checked={sidebarVisibility.quotas} onChange={(visible) => appStore.setSidebarVisibility("quotas", visible)} />
+        </div>
+      </TitledCard>
       <TitledCard title={t("调用观测")}>
         <div className={styles.settingRow}>
           <div>
@@ -264,6 +277,8 @@ export function SettingsPage() {
       <ExternalApiSettingsCard servicePort={ports.service_port} />
       <ProxySettingsCard settings={outboundProxy} draft={proxyDraft} editing={editingProxy} saving={savingProxy} onDraftChange={setProxyDraft} onEdit={editProxy} onCancel={cancelProxyEdit} onSave={() => void saveProxy()} />
       <TabSettingsCard settings={tabSettings} draft={tabDraft} editing={editingTab} saving={savingTab} onDraftChange={setTabDraft} onEdit={editTab} onCancel={cancelTabEdit} onSave={() => void saveTab()} />
+      <AgentModeCard />
+      <GatewaySettingsCard />
       <CommitSettingsCard />
       <PricingSettingsCard />
       <AppLifecycleSettingsCard />

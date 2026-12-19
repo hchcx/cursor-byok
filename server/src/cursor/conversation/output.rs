@@ -31,7 +31,10 @@ use crate::{
         },
     },
     model::{ConversationId, ToolCall, ToolRoundId, Usage},
-    run::{CommandResult, CommitCause, RunEvent, RunFailure, RunHandle, RunOutcome, RunSession},
+    run::{
+        CommandResult, CommitBarrier, CommitCause, RunEvent, RunFailure, RunHandle, RunOutcome,
+        RunSession,
+    },
     store::{Store, ToolRoundStatus},
     Error, Result,
 };
@@ -115,8 +118,18 @@ impl ConversationOutput {
     }
 
     pub async fn run(mut self) -> Result<RunFinish> {
-        let result = self.run_inner().await;
+        let superseded = self.superseded.clone();
+        let result = tokio::select! {
+            biased;
+            _ = superseded.cancelled() => Err(Error::Cancelled),
+            result = self.run_inner() => result,
+        };
         if let Err(error) = &result {
+            if matches!(error, Error::Cancelled) {
+                self.abort_execs().await;
+                self.run.cancel();
+                return Ok(RunFinish::Transport(TransportFinish::Cancelled));
+            }
             if !self.superseded.is_cancelled() {
                 self.abort_execs().await;
                 let (category, summary) = match error {
@@ -180,11 +193,6 @@ impl ConversationOutput {
         let mut presentation = StepBuffer::default();
 
         loop {
-            if self.superseded.is_cancelled() {
-                worker.abort();
-                self.abort_execs().await;
-                return Ok(RunFinish::Transport(TransportFinish::Cancelled));
-            }
             let input = if let Ok(action) = self.runtime_actions.try_recv() {
                 Input::RuntimeAction(Some(Box::new(action)))
             } else if let Some(completion) = ready.pop_front() {
@@ -192,11 +200,6 @@ impl ConversationOutput {
             } else {
                 tokio::select! {
                     biased;
-                    _ = self.superseded.cancelled() => {
-                        worker.abort();
-                        self.abort_execs().await;
-                        return Ok(RunFinish::Transport(TransportFinish::Cancelled));
-                    }
                     action = self.runtime_actions.recv() => Input::RuntimeAction(action.map(Box::new)),
                     event = self.core.events.recv() => Input::Event(event),
                     completion = self.results.recv() => Input::CompletionResult(completion),
@@ -294,19 +297,6 @@ impl ConversationOutput {
                             "retrying model call from current checkpoint"
                         );
                         presentation.finish_model_attempt();
-                        for call in calls.values_mut() {
-                            if call.arguments.is_null() {
-                                call.arguments = serde_json::from_str(&call.arguments_text)
-                                    .unwrap_or_else(|_| serde_json::json!({}));
-                            }
-                            let completion = compat::failure_with_message(
-                                call,
-                                format!("Model attempt failed before tool completion: {message}"),
-                            );
-                            self.handle
-                                .emit(&codec::tool_completed(call, &completion))?;
-                            presentation.tool_completed(&completion);
-                        }
                         response_text.clear();
                         response_thinking.clear();
                         calls.clear();
@@ -588,34 +578,21 @@ impl ConversationOutput {
                                 ));
                             }
                             let (sender, receiver) = oneshot::channel();
-                            worker
-                                .jobs
-                                .send(CheckpointJob {
-                                    kind: CheckpointKind::Compaction {
-                                        checkpoint_id: state.checkpoint_id,
-                                        summary: summary.clone(),
-                                        result: sender,
-                                    },
-                                    presentation: presentation.take(),
-                                    context_tokens: None,
-                                    ready: None,
-                                })
-                                .await
-                                .map_err(|_| Error::Protocol("checkpoint worker closed".into()))?;
-                            match receiver
-                                .await
-                                .map_err(|_| Error::Protocol("checkpoint worker stopped".into()))?
-                            {
-                                Ok(checkpoint) => {
-                                    context_tokens = checkpoint_context_tokens(&checkpoint);
-                                    compaction_checkpoint = Some(checkpoint);
-                                    state.barrier.complete(Ok(()));
-                                }
-                                Err(error) => {
-                                    state.barrier.complete(Err(error.to_string()));
-                                    return Err(error);
-                                }
-                            }
+                            let job = CheckpointJob {
+                                kind: CheckpointKind::Compaction {
+                                    checkpoint_id: state.checkpoint_id,
+                                    summary: summary.clone(),
+                                    result: sender,
+                                },
+                                presentation: presentation.take(),
+                                context_tokens: None,
+                                ready: None,
+                            };
+                            let checkpoint = self
+                                .commit_checkpoint(&mut worker, job, receiver, state.barrier)
+                                .await?;
+                            context_tokens = checkpoint_context_tokens(&checkpoint);
+                            compaction_checkpoint = Some(checkpoint);
                             continue;
                         }
                         if final_turn {
@@ -625,36 +602,22 @@ impl ConversationOutput {
                                 ));
                             }
                             let (sender, receiver) = oneshot::channel();
-                            worker
-                                .jobs
-                                .send(CheckpointJob {
-                                    kind: CheckpointKind::Final {
-                                        checkpoint_id: state.checkpoint_id,
-                                        result: sender,
-                                    },
-                                    presentation: presentation.take(),
-                                    context_tokens,
-                                    ready: None,
-                                })
-                                .await
-                                .map_err(|_| Error::Protocol("checkpoint worker closed".into()))?;
-                            match receiver
-                                .await
-                                .map_err(|_| Error::Protocol("checkpoint worker stopped".into()))?
-                            {
-                                Ok(checkpoints) => {
-                                    final_checkpoint = Some(checkpoints);
-                                    state.barrier.complete(Ok(()));
-                                }
-                                Err(error) => {
-                                    state.barrier.complete(Err(error.to_string()));
-                                    return Err(error);
-                                }
-                            }
+                            let job = CheckpointJob {
+                                kind: CheckpointKind::Final {
+                                    checkpoint_id: state.checkpoint_id,
+                                    result: sender,
+                                },
+                                presentation: presentation.take(),
+                                context_tokens,
+                                ready: None,
+                            };
+                            final_checkpoint = Some(
+                                self.commit_checkpoint(&mut worker, job, receiver, state.barrier)
+                                    .await?,
+                            );
                         } else if let CommitCause::ToolRoundStarted(round_id) = &state.cause {
                             worker
-                                .jobs
-                                .send(CheckpointJob {
+                                .submit(CheckpointJob {
                                     kind: CheckpointKind::ToolStarted {
                                         round_id: round_id.clone(),
                                         stable_checkpoint_id: state.checkpoint_id,
@@ -663,8 +626,7 @@ impl ConversationOutput {
                                     context_tokens,
                                     ready: None,
                                 })
-                                .await
-                                .map_err(|_| Error::Protocol("checkpoint worker closed".into()))?;
+                                .await?;
                         } else if tool_round_settled {
                             if !state.barrier.is_required() {
                                 return Err(Error::Protocol(
@@ -672,27 +634,14 @@ impl ConversationOutput {
                                 ));
                             }
                             let (ready, published) = oneshot::channel();
-                            worker
-                                .jobs
-                                .send(CheckpointJob {
-                                    kind: CheckpointKind::ToolSettled(state.checkpoint_id),
-                                    presentation: presentation.take(),
-                                    context_tokens,
-                                    ready: Some(ready),
-                                })
-                                .await
-                                .map_err(|_| Error::Protocol("checkpoint worker closed".into()))?;
-                            let result = published
-                                .await
-                                .map_err(|_| Error::Protocol("checkpoint worker stopped".into()))?
-                                .map_err(Error::Protocol);
-                            match result {
-                                Ok(()) => state.barrier.complete(Ok(())),
-                                Err(error) => {
-                                    state.barrier.complete(Err(error.to_string()));
-                                    return Err(error);
-                                }
-                            }
+                            let job = CheckpointJob {
+                                kind: CheckpointKind::ToolSettled(state.checkpoint_id),
+                                presentation: presentation.take(),
+                                context_tokens,
+                                ready: Some(ready),
+                            };
+                            self.commit_checkpoint(&mut worker, job, published, state.barrier)
+                                .await?;
                             if let Some(round_id) = active_round.take() {
                                 interrupted_rounds.remove(&round_id);
                             }
@@ -705,8 +654,7 @@ impl ConversationOutput {
                                 Error::Protocol("active tool round disappeared".into())
                             })?;
                             worker
-                                .jobs
-                                .send(CheckpointJob {
+                                .submit(CheckpointJob {
                                     kind: CheckpointKind::ToolStarted {
                                         round_id,
                                         stable_checkpoint_id: state.checkpoint_id,
@@ -715,35 +663,21 @@ impl ConversationOutput {
                                     context_tokens,
                                     ready: None,
                                 })
-                                .await
-                                .map_err(|_| Error::Protocol("checkpoint worker closed".into()))?;
+                                .await?;
                         } else if !matches!(&state.cause, CommitCause::ToolResult { .. }) {
                             let requires_ready = state.barrier.is_required();
                             let (ready, published) = oneshot::channel();
-                            worker
-                                .jobs
-                                .send(CheckpointJob {
-                                    kind: CheckpointKind::Settled(state.checkpoint_id),
-                                    presentation: presentation.take(),
-                                    context_tokens,
-                                    ready: requires_ready.then_some(ready),
-                                })
-                                .await
-                                .map_err(|_| Error::Protocol("checkpoint worker closed".into()))?;
+                            let job = CheckpointJob {
+                                kind: CheckpointKind::Settled(state.checkpoint_id),
+                                presentation: presentation.take(),
+                                context_tokens,
+                                ready: requires_ready.then_some(ready),
+                            };
                             if requires_ready {
-                                let result = published
-                                    .await
-                                    .map_err(|_| {
-                                        Error::Protocol("checkpoint worker stopped".into())
-                                    })?
-                                    .map_err(Error::Protocol);
-                                match result {
-                                    Ok(()) => state.barrier.complete(Ok(())),
-                                    Err(error) => {
-                                        state.barrier.complete(Err(error.to_string()));
-                                        return Err(error);
-                                    }
-                                }
+                                self.commit_checkpoint(&mut worker, job, published, state.barrier)
+                                    .await?;
+                            } else {
+                                worker.submit(job).await?;
                             }
                         }
                     }
@@ -793,15 +727,45 @@ impl ConversationOutput {
                             RunOutcome::Failed(failure) => {
                                 worker.abort();
                                 self.abort_execs().await;
-                                Ok(RunFinish::Transport(TransportFinish::Failed(cursor_error(
-                                    failure,
-                                ))))
+                                let error = cursor_error(failure);
+                                // Calls still in this map were streamed but never dispatched.
+                                for call in calls.values_mut() {
+                                    if call.arguments.is_null() {
+                                        call.arguments = serde_json::from_str(&call.arguments_text)
+                                            .unwrap_or_else(|_| serde_json::json!({}));
+                                    }
+                                    let completion = compat::failure_with_message(
+                                        call,
+                                        format!(
+                                            "Model attempt failed before tool completion: {error}"
+                                        ),
+                                    );
+                                    self.handle
+                                        .emit(&codec::tool_completed(call, &completion))?;
+                                }
+                                Ok(RunFinish::Transport(TransportFinish::Failed(error)))
                             }
                         };
                     }
                 },
             }
         }
+    }
+
+    async fn commit_checkpoint<T>(
+        &self,
+        worker: &mut CheckpointWorker,
+        job: CheckpointJob,
+        receiver: oneshot::Receiver<Result<T>>,
+        barrier: CommitBarrier,
+    ) -> Result<T> {
+        let result = worker.submit_and_wait(job, receiver).await;
+        match &result {
+            Ok(_) => barrier.complete(Ok(())),
+            Err(Error::Cancelled) => self.run.cancel(),
+            Err(error) => barrier.complete(Err(error.to_string())),
+        }
+        result
     }
 
     async fn abort_execs(&self) {

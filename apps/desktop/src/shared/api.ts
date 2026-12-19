@@ -3,7 +3,31 @@ import type { CommitPromptLocale, Locale } from "../i18n/runtime";
 
 export type ModelType = "openai" | "anthropic" | "gemini";
 
+export interface ProviderConnection {
+  id: string;
+  name: string;
+  base_url: string;
+  use_full_url: boolean;
+  backup_api_key_count: number;
+  max_concurrency_per_key: number;
+  custom_headers_enabled: boolean;
+  has_headers: boolean;
+  model_count: number;
+}
+
+export interface ProviderInput {
+  name: string;
+  base_url: string;
+  use_full_url: boolean;
+  api_key: string;
+  backup_api_keys?: string[];
+  max_concurrency_per_key: number;
+  custom_headers_enabled: boolean;
+  custom_headers?: Record<string, string>;
+}
+
 export interface Model {
+  provider_id?: string | null;
   model_hash: string;
   sort_order: number;
   display_name: string;
@@ -43,6 +67,8 @@ export interface Model {
 }
 
 export interface ModelInput {
+  provider_id?: string | null;
+  copy_from?: string;
   sort_order: number;
   display_name: string;
   group_name: string | null;
@@ -74,6 +100,8 @@ export interface ModelInput {
 }
 
 export interface ModelDiscoveryInput {
+  provider_id?: string | null;
+  model_hash?: string;
   type: ModelType;
   base_url: string;
   use_full_url: boolean;
@@ -508,6 +536,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export type ProxyDiagnosticSnapshot = {
+  last_catalog: { at_ms: number; count: number } | null;
   enabled: boolean;
   observations: Array<{
     at_ms: number;
@@ -530,7 +559,11 @@ export type RecordedRequestComparison = {
   right: RecordedRequestShape | null;
 };
 
+export type AgentMode = "follow_client" | "traditional";
+
 export const api = {
+  agentMode: () => request<AgentMode>("/settings/agent-mode"),
+  setAgentMode: (mode: AgentMode) => request<AgentMode>("/settings/agent-mode", { method: "PUT", body: JSON.stringify(mode) }),
   ads: (disabledAdIds: Iterable<string>, locale: Locale) => {
     const value = [...disabledAdIds].join(",");
     return request<AdRuntime>("/promotions", {
@@ -541,6 +574,10 @@ export const api = {
     });
   },
   dismissAd: (id: string, reason: string) => request<void>(`/promotions/${encodeURIComponent(id)}/dismissals`, { method: "POST", body: JSON.stringify({ reason }) }),
+  providers: () => request<ProviderConnection[]>("/providers"),
+  saveProvider: (id: string | undefined, input: ProviderInput) => request<ProviderConnection>(id ? `/providers/${encodeURIComponent(id)}` : "/providers", { method: id ? "PUT" : "POST", body: JSON.stringify(input) }),
+  removeProvider: (id: string) => request<void>(`/providers/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  testProvider: (id: string, type: ModelType) => request<number>(`/providers/${encodeURIComponent(id)}/test`, { method: "POST", body: JSON.stringify({ type }) }),
   models: () => request<Model[]>("/models"),
   createModels: (models: ModelInput[]) => request<Model[]>("/models", { method: "POST", body: JSON.stringify({ models }) }),
   reorderModels: (modelHashes: string[]) => request<Model[]>("/models/order", { method: "PUT", body: JSON.stringify({ model_hashes: modelHashes }) }),
@@ -635,4 +672,36 @@ export const api = {
   setCommitSettings: (settings: CommitSettings) => request<CommitSettingsView>("/settings/commit", { method: "PUT", body: JSON.stringify(settings) }),
   pricingSettings: () => request<TokenPricingSettings>("/settings/pricing"),
   setPricingSettings: (settings: TokenPricingSettings) => request<TokenPricingSettings>("/settings/pricing", { method: "PUT", body: JSON.stringify(settings) }),
+};
+
+export type BillingOptions = { automatic: boolean; fallback: boolean };
+export type Gateway = { kind: "Magpie" | "CPAMC"; origin: string; authorized: boolean };
+export type UsagePrice = {
+  provider: string;
+  model: string;
+  calls: number;
+  missing_usage: number;
+  tokens: number[];
+  price: { source: string; updated_at: number; rates: Array<number | null> } | null;
+  usd: number | null;
+};
+export type QuotaReport = {
+  checked_at: number;
+  errors: Array<[string, string]>;
+  accounts: Array<{
+    provider: string;
+    origins: string[];
+    expired: boolean | null;
+    windows: Array<{ label: string; remaining: number | null; credits: number | null; resets_at: number | null; expired: boolean | null }>;
+  }>;
+};
+export const billingApi = {
+  options: () => request<{settings: BillingOptions; synced: Array<number | null>}>("/billing/options"),
+  saveOptions: (settings: BillingOptions) => request<BillingOptions>("/billing/options", { method: "PUT", body: JSON.stringify(settings) }),
+  sync: (automatic: boolean) => request<boolean[] | null>("/billing/sync", { method: "POST", body: JSON.stringify({ automatic }) }),
+  usage: (filter: Record<string, string>) => request<UsagePrice[]>(`/billing?${new URLSearchParams(filter)}`),
+  gateways: () => request<Gateway[]>("/billing/gateways"),
+  editGateway: (gateway: Pick<Gateway, "kind" | "origin">, remove: boolean, token?: string) =>
+    request<Gateway[]>("/billing/gateways", { method: "PUT", body: JSON.stringify({ kind: gateway.kind, origin: gateway.origin, remove, token }) }),
+  quotas: () => request<QuotaReport>("/billing/quotas"),
 };

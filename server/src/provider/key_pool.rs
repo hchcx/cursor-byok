@@ -54,6 +54,7 @@ impl KeyLane {
 
 pub(crate) struct KeyLease {
     api_key: String,
+    protected_values: Vec<String>,
     slot: Option<Slot>,
 }
 
@@ -61,7 +62,6 @@ struct Slot {
     model: Arc<ModelSlots>,
     key: Fingerprint,
     conversation: Option<Fingerprint>,
-    backup: bool,
 }
 
 enum Selection {
@@ -80,14 +80,35 @@ impl ModelKeyPool {
         let keys: Vec<_> = std::iter::once(model.api_key.as_str())
             .chain(model.backup_api_keys().iter().map(String::as_str))
             .collect();
-        self.acquire_from(
-            &model.model_hash,
-            &keys,
-            model.max_concurrency_per_key,
-            conversation_id,
-            cancellation,
-        )
-        .await
+        let mut lease = self
+            .acquire_from(
+                model.provider_id.as_deref().unwrap_or(&model.model_hash),
+                &keys,
+                model.max_concurrency_per_key,
+                conversation_id,
+                cancellation,
+            )
+            .await?;
+        if let Some(lease) = &mut lease {
+            if let Some(headers) = model.custom_headers.as_object() {
+                lease.protected_values.extend(
+                    headers
+                        .values()
+                        .filter_map(|v| v.as_str())
+                        .map(str::to_owned),
+                );
+            }
+            if let Ok(url) = url::Url::parse(&model.base_url) {
+                lease.protected_values.push(model.base_url.clone());
+                lease
+                    .protected_values
+                    .extend(url.query_pairs().map(|(_, value)| value.into_owned()));
+                if let Some(password) = url.password() {
+                    lease.protected_values.push(password.into());
+                }
+            }
+        }
+        Ok(lease)
     }
 
     async fn acquire_from(
@@ -105,6 +126,7 @@ impl ModelKeyPool {
             if limit == 0 {
                 return Ok(Some(KeyLease {
                     api_key: (*key).to_owned(),
+                    protected_values: Vec::new(),
                     slot: None,
                 }));
             }
@@ -136,11 +158,11 @@ impl ModelKeyPool {
                 Selection::Ready(index) => {
                     return Ok(Some(KeyLease {
                         api_key: keys[index].to_owned(),
+                        protected_values: Vec::new(),
                         slot: Some(Slot {
                             model: model.clone(),
                             key: candidates[index],
                             conversation,
-                            backup: index != 0,
                         }),
                     }));
                 }
@@ -281,12 +303,13 @@ impl KeyLease {
         slot.model.changed.notify_waiters();
     }
 
-    pub(crate) fn redact(&self, message: String) -> String {
-        if self.slot.as_ref().is_some_and(|slot| slot.backup) {
-            message.replace(self.api_key.as_str(), "[redacted]")
-        } else {
-            message
+    pub(crate) fn redact(&self, mut message: String) -> String {
+        for secret in std::iter::once(&self.api_key).chain(&self.protected_values) {
+            if !secret.is_empty() && message.contains(secret) {
+                message = message.replace(secret, "[redacted]");
+            }
         }
+        message
     }
 
     pub(crate) fn redact_error(&self, error: Error) -> Error {

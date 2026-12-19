@@ -10,6 +10,7 @@ pub(crate) mod entitlement;
 pub mod knowledge;
 pub mod model_catalog;
 pub mod observability;
+pub(crate) mod provider_quotas;
 pub mod server_config;
 pub mod tab;
 pub mod usage;

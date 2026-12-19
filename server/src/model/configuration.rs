@@ -94,7 +94,7 @@ impl FromStr for ModelType {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct ModelConfigInput {
     #[serde(default)]
     pub sort_order: i64,
@@ -104,9 +104,11 @@ pub struct ModelConfigInput {
     pub group_name: Option<String>,
     #[serde(rename = "type")]
     pub model_type: ModelType,
+    #[serde(default)]
     pub base_url: String,
     #[serde(default)]
     pub use_full_url: bool,
+    #[serde(default)]
     pub api_key: String,
     /// 可选的备用 API 密钥列表。省略表示保留现有值（创建时默认为空），
     /// 显式传入 `[]` 表示清空。
@@ -162,8 +164,9 @@ impl ModelConfigInput {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Serialize)]
 pub struct ModelConfig {
+    pub provider_id: Option<String>,
     pub model_hash: String,
     pub sort_order: i64,
     pub display_name: String,
@@ -171,8 +174,10 @@ pub struct ModelConfig {
     /// 序列化键名沿用历史接口的 `type`。
     #[serde(rename = "type")]
     pub model_type: ModelType,
+    #[serde(serialize_with = "serialize_public_url")]
     pub base_url: String,
     pub use_full_url: bool,
+    #[serde(serialize_with = "serialize_hidden_key")]
     pub api_key: String,
     /// 只暴露备用密钥数量，绝不序列化密钥值。
     #[serde(
@@ -195,6 +200,7 @@ pub struct ModelConfig {
     pub openai_extra_params_enabled: bool,
     pub openai_extra_params: serde_json::Value,
     pub custom_headers_enabled: bool,
+    #[serde(serialize_with = "serialize_hidden_headers")]
     pub custom_headers: serde_json::Value,
     pub anthropic_extra_params_enabled: bool,
     pub anthropic_extra_params: serde_json::Value,
@@ -239,6 +245,69 @@ where
     S: serde::Serializer,
 {
     keys.as_slice().len().serialize(serializer)
+}
+
+impl fmt::Debug for ModelConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ModelConfig")
+            .field("model_hash", &self.model_hash)
+            .finish_non_exhaustive()
+    }
+}
+impl fmt::Debug for ModelConfigInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ModelConfigInput")
+            .field("type", &self.model_type)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Query, userinfo and nonstandard paths may contain credentials. Never expose them in lists.
+pub(crate) fn public_url(value: &str) -> String {
+    let Ok(url) = Url::parse(value) else {
+        return String::new();
+    };
+    if url.query().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || value.contains('@')
+        || value.contains('\\')
+        || value.contains("..")
+        || !matches!(
+            url.path().trim_end_matches('/'),
+            "" | "/v1" | "/v1beta" | "/v1/messages" | "/v1/chat/completions" | "/v1/responses"
+        )
+    {
+        format!("{}/[redacted]", url.origin().ascii_serialization())
+    } else {
+        value.to_owned()
+    }
+}
+fn serialize_public_url<S: serde::Serializer>(
+    value: &str,
+    s: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    s.serialize_str(&public_url(value))
+}
+fn serialize_hidden_key<S: serde::Serializer>(
+    _: &str,
+    s: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    s.serialize_str("")
+}
+pub(crate) fn hidden_headers() -> serde_json::Value {
+    serde_json::json!({"__stored__":"[redacted]"})
+}
+fn serialize_hidden_headers<S: serde::Serializer>(
+    value: &serde_json::Value,
+    s: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    if value == &empty_object() {
+        value.serialize(s)
+    } else {
+        hidden_headers().serialize(s)
+    }
 }
 
 impl ModelConfig {
@@ -557,7 +626,7 @@ fn validate_object(value: &serde_json::Value, label: &str) -> Result<()> {
     }
 }
 
-fn validate_headers(value: &serde_json::Value) -> Result<()> {
+pub(crate) fn validate_headers(value: &serde_json::Value) -> Result<()> {
     validate_object(value, "custom headers")?;
     for (name, value) in value.as_object().expect("validated object") {
         if name.trim().is_empty() || !value.is_string() {
@@ -569,7 +638,7 @@ fn validate_headers(value: &serde_json::Value) -> Result<()> {
     Ok(())
 }
 
-fn normalize_backup_api_keys(
+pub(crate) fn normalize_backup_api_keys(
     values: Option<&[String]>,
     primary: &str,
 ) -> Result<Option<Vec<String>>> {
@@ -605,7 +674,7 @@ fn validate_backup_api_key(value: &str) -> Result<()> {
         .map_err(|_| Error::Config("backup API key is not a valid HTTP header value".into()))
 }
 
-fn normalize_max_concurrency_per_key(value: Option<u32>) -> Result<Option<u32>> {
+pub(crate) fn normalize_max_concurrency_per_key(value: Option<u32>) -> Result<Option<u32>> {
     match value {
         Some(value) if value > MAX_CONCURRENCY_PER_KEY => Err(Error::Config(format!(
             "max concurrency per key must be between 0 and {MAX_CONCURRENCY_PER_KEY}"
@@ -724,6 +793,12 @@ pub struct ModelSpec {
     pub supports_image_generation: bool,
     #[serde(default)]
     pub extra_params: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stop_sequences: Vec<String>,
 }
 
 impl ModelSpec {
@@ -737,6 +812,9 @@ impl ModelSpec {
             context_window_tokens: None,
             supports_image_generation: false,
             extra_params: serde_json::json!({}),
+            temperature: None,
+            top_p: None,
+            stop_sequences: Vec::new(),
         }
     }
 }

@@ -61,6 +61,12 @@ For complete installation steps, system configuration, and Frequently Asked Ques
 
 ## Model Management
 
+**Before upgrading, quit the application and back up the entire data directory.** On first launch the gateway writes the model and provider document to `models.json` next to the SQLite database. It verifies the document before retiring the old model table. Primary and backup keys, headers and private URLs stay in SQLite. Back up and restore both files together; reverting to an older version requires the pre-upgrade backup. Do not put credentials in model descriptions or extra parameters.
+
+Grok Build inference follows the client by default. Native `RunInference` requests leave tool scheduling to the client; traditional Agent runs use the local runtime. To use the server-side Multitask executor, select traditional mode in Settings, restart the client and start a new conversation.
+
+Models may opt into shared provider connections, including the endpoint, headers, keys and per-key concurrency. Usage estimates use current reference prices (models.dev, then LiteLLM, with optional custom fallback), not actual invoices. Only explicitly configured loopback gateways are queried for quotas. CPAMC requires embedded quota metadata. Gzip compression applies to new detail records when beneficial; restoring from the statistics trash restores summaries, not deleted payloads.
+
 Model configurations support OpenAI-compatible (Responses or Chat Completions), Anthropic Messages, and the native Gemini protocol. Each model channel can independently define its context window, maximum output tokens, reasoning effort, custom headers, and additional request parameters. Models can also carry optional backup API keys, a per-key concurrency limit, and an enable/auto-disable state.
 
 ![cursor-byok model settings](./images/en-model-1.png)

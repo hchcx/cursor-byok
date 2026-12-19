@@ -380,6 +380,14 @@ fn apply_model(
     if model.latency == ModelLatency::Fast {
         object.insert("service_tier".into(), json!("fast"));
     }
+    if !model.reasoning.enabled && model.reasoning.effort.is_none() {
+        if let Some(temperature) = model.temperature {
+            object.insert("temperature".into(), json!(temperature));
+        }
+        if let Some(top_p) = model.top_p {
+            object.insert("top_p".into(), json!(top_p));
+        }
+    }
     Ok(())
 }
 

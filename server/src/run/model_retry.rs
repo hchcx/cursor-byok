@@ -41,6 +41,7 @@ mod tests {
             partial_reasoning: String::new(),
             usage: None,
             retryable,
+            output_started: false,
             rate_limit: None,
         }
     }

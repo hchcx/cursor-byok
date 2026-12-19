@@ -125,6 +125,12 @@ pub fn model_event(value: &serde_json::Value) -> Result<ModelEvent> {
         "text-end" => ModelEvent::TextEnd,
         "thinking-start" => ModelEvent::ThinkingStart,
         "thinking-delta" => ModelEvent::ThinkingDelta(required_str(value, "text")?.to_owned()),
+        "thinking-signature" => {
+            ModelEvent::ThinkingSignature(required_str(value, "signature")?.to_owned())
+        }
+        "redacted-thinking" => {
+            ModelEvent::RedactedThinking(required_str(value, "data")?.to_owned())
+        }
         "thinking-end" => ModelEvent::ThinkingEnd,
         "tool-call-start" => ModelEvent::ToolCallStart {
             index: required_index(value)?,

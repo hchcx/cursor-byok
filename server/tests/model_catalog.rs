@@ -44,6 +44,8 @@ struct AvailableModel {
     name: String,
     #[prost(bool, tag = "2")]
     default_on: bool,
+    #[prost(int32, optional, tag = "28")]
+    background_composer_sort_order: Option<i32>,
 }
 
 fn catalog_router(store: Store) -> axum::Router {
@@ -103,6 +105,7 @@ async fn assert_catalog(router: axum::Router, path: &str, expected_ids: &[String
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK, "{path}");
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     assert_eq!(
         response.headers()[header::CONTENT_TYPE],
         "application/proto"
@@ -121,6 +124,17 @@ async fn assert_catalog(router: axum::Router, path: &str, expected_ids: &[String
             "{path}"
         );
         assert!(catalog.models.iter().all(|model| model.default_on));
+        assert_eq!(
+            catalog
+                .models
+                .iter()
+                .map(|model| model.background_composer_sort_order)
+                .collect::<Vec<_>>(),
+            (0..expected_ids.len())
+                .map(|rank| Some(rank as i32))
+                .collect::<Vec<_>>(),
+            "background picker must use the same order as the catalog"
+        );
     } else {
         let catalog = agent::GetUsableModelsResponse::decode(body).unwrap();
         assert_eq!(
@@ -206,6 +220,52 @@ async fn gemini_models_appear_in_every_catalog() {
             router.clone(),
             path,
             std::slice::from_ref(&gemini.model_hash),
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn refresh_reads_current_direct_models_on_the_same_router() {
+    let (_directory, store) = fixtures::temp_store().await;
+    let router = catalog_router(store.clone());
+    let first = store.create_model(&model_input("first")).await.unwrap();
+    for path in CATALOG_PATHS {
+        assert_catalog(
+            router.clone(),
+            path,
+            std::slice::from_ref(&first.model_hash),
+        )
+        .await;
+    }
+    store.delete_model(&first.model_hash).await.unwrap();
+    for path in CATALOG_PATHS {
+        assert_catalog(router.clone(), path, &[]).await;
+    }
+    let next = store.create_model(&model_input("next")).await.unwrap();
+    for path in CATALOG_PATHS {
+        assert_catalog(router.clone(), path, std::slice::from_ref(&next.model_hash)).await;
+    }
+}
+
+#[tokio::test]
+async fn catalogs_follow_saved_drag_order_on_refresh() {
+    let (_directory, store) = fixtures::temp_store().await;
+    let router = catalog_router(store.clone());
+    let first = store.create_model(&model_input("alpha")).await.unwrap();
+    let second = store.create_model(&model_input("beta")).await.unwrap();
+    let third = store.create_model(&model_input("gamma")).await.unwrap();
+    let reordered = [third.model_hash, second.model_hash, first.model_hash];
+    store.reorder_models(&reordered).await.unwrap();
+    for path in CATALOG_PATHS {
+        assert_catalog(router.clone(), path, &reordered).await;
+    }
+    store.set_model_enabled(&reordered[1], false).await.unwrap();
+    for path in CATALOG_PATHS {
+        assert_catalog(
+            router.clone(),
+            path,
+            &[reordered[0].clone(), reordered[2].clone()],
         )
         .await;
     }

@@ -114,12 +114,9 @@ impl CheckpointBuilder {
             };
             if completion.task_id.is_empty()
                 || completion.title.is_empty()
-                || !completion
-                    .subagent_id
-                    .as_ref()
-                    .is_some_and(|id| !id.is_empty())
+                || completion.subagent_id.as_ref().is_none_or(String::is_empty)
                 || state.subagent_id != completion.subagent_id
-                || state.completed_timestamp_ms.is_some()
+                || subagent_finished(state)
             {
                 continue;
             }
@@ -330,9 +327,7 @@ impl CheckpointBuilder {
                 .subagent_runs_by_parent_tool_call_id
                 .entry(tool_call_id.clone())
                 .or_insert_with(|| backgrounded.clone());
-            if state.subagent_id != backgrounded.subagent_id
-                || state.completed_timestamp_ms.is_none()
-            {
+            if state.subagent_id != backgrounded.subagent_id || !subagent_finished(state) {
                 *state = backgrounded;
             }
         }
@@ -374,4 +369,15 @@ impl CheckpointBuilder {
 
 fn context_limit(selected: Option<u64>, previous: Option<u64>) -> Option<u64> {
     selected.or(previous.filter(|tokens| *tokens != 0))
+}
+
+// Older client checkpoints may carry a terminal status without a timestamp.
+fn subagent_finished(state: &pb::SubagentRunState) -> bool {
+    state.completed_timestamp_ms.is_some()
+        || matches!(
+            pb::SubagentRunStatus::try_from(state.status),
+            Ok(pb::SubagentRunStatus::Success
+                | pb::SubagentRunStatus::Error
+                | pb::SubagentRunStatus::Aborted)
+        )
 }

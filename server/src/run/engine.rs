@@ -256,6 +256,9 @@ impl RunEngine {
             let mut retry_wait = std::time::Duration::ZERO;
             let mut pending_insertions = Vec::new();
             let cycle = 'attempt: loop {
+                if cancellation.is_cancelled() {
+                    return (RunOutcome::Cancelled, usage);
+                }
                 let call_id = if retries == 0 {
                     format!("{}:{provider_call_index}", prepared.run_id)
                 } else {
@@ -379,7 +382,7 @@ impl RunEngine {
                             );
                             accumulate_usage(&mut usage, cycle_usage);
                         }
-                        if cancellation.is_cancelled() {
+                        if cycle_cancellation.is_cancelled() {
                             let _ = emit(client, RunEvent::CycleInterrupted).await;
                             return (RunOutcome::Cancelled, usage);
                         }
@@ -391,7 +394,8 @@ impl RunEngine {
                         // estimate missed. Without this a conversation that
                         // crosses the line is wedged: every retry rebuilds the
                         // same prompt and gets the same refusal.
-                        if !overflow_compacted
+                        if !cycle_failure.output_started
+                            && !overflow_compacted
                             && cycle_failure.rate_limit.is_none()
                             && prepared.action != RunAction::Compact
                             && matches!(&cycle_failure.failure, RunFailure::Provider(message)
@@ -826,6 +830,9 @@ impl RunEngine {
                 history,
             },
         };
+        if cancellation.is_cancelled() {
+            return Err(RunOutcome::Cancelled);
+        }
         let cycle_cancellation = cancellation.child_token();
         let (silent_events, mut discarded_events) = tokio::sync::mpsc::channel(256);
         let drain = tokio::spawn(async move { while discarded_events.recv().await.is_some() {} });
@@ -874,6 +881,11 @@ impl RunEngine {
         };
         drop(silent_events);
         let _ = drain.await;
+        if cancellation.is_cancelled()
+            || (break_messages.is_none() && cycle_cancellation.is_cancelled())
+        {
+            return Err(RunOutcome::Cancelled);
+        }
         let (summary, compaction_usage) = match (break_messages.is_some(), cycle) {
             (true, Ok(cycle)) => (
                 super::compaction::fallback_summary(&compactable),
@@ -1054,6 +1066,7 @@ pub(super) async fn wait_for_state_ready(
     match result {
         Ok(Ok(())) => Ok(()),
         Ok(Err(error)) => Err(RunOutcome::Failed(RunFailure::Client(error))),
+        Err(_) if cancellation.is_cancelled() => Err(RunOutcome::Cancelled),
         Err(_) => Err(client_failure()),
     }
 }
@@ -1072,5 +1085,36 @@ fn failure_message(failure: &RunFailure) -> String {
         | RunFailure::Provider(message)
         | RunFailure::Store(message)
         | RunFailure::Client(message) => message.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancelled_commit_only_reclassifies_a_closed_channel() {
+        let cancellation = CancellationToken::new();
+        let (barrier, ready) = CommitBarrier::before_continue();
+        drop(barrier);
+        assert!(matches!(
+            wait_for_state_ready(ready, &cancellation).await,
+            Err(RunOutcome::Failed(RunFailure::Client(_)))
+        ));
+
+        cancellation.cancel();
+        let (barrier, ready) = CommitBarrier::before_continue();
+        drop(barrier);
+        assert!(matches!(
+            wait_for_state_ready(ready, &cancellation).await,
+            Err(RunOutcome::Cancelled)
+        ));
+
+        let (barrier, ready) = CommitBarrier::before_continue();
+        barrier.complete(Err("write failed".into()));
+        assert!(matches!(
+            wait_for_state_ready(ready, &cancellation).await,
+            Err(RunOutcome::Failed(RunFailure::Client(message))) if message == "write failed"
+        ));
     }
 }

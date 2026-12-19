@@ -41,6 +41,8 @@ pub fn response_event(
         | ModelEvent::TextStart
         | ModelEvent::TextEnd
         | ModelEvent::ThinkingStart
+        | ModelEvent::ThinkingSignature(_)
+        | ModelEvent::RedactedThinking(_)
         | ModelEvent::ThinkingEnd
         | ModelEvent::ProviderReplayState(_)
         | ModelEvent::Usage(_)

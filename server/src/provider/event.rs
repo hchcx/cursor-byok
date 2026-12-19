@@ -18,6 +18,8 @@ pub enum ModelEvent {
     TextEnd,
     ThinkingStart,
     ThinkingDelta(String),
+    ThinkingSignature(String),
+    RedactedThinking(String),
     ThinkingEnd,
     ToolCallStart {
         index: usize,
@@ -45,6 +47,7 @@ pub fn is_valid_response_event(event: &ModelEvent) -> bool {
         ModelEvent::TextDelta(_)
             | ModelEvent::ThinkingStart
             | ModelEvent::ThinkingDelta(_)
+            | ModelEvent::RedactedThinking(_)
             | ModelEvent::ThinkingEnd
             | ModelEvent::ToolCallStart { .. }
             | ModelEvent::ToolCallArgumentsDelta { .. }

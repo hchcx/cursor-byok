@@ -131,7 +131,12 @@ impl RunHandle {
             CommandResult::Applied => {}
             CommandResult::Duplicate | CommandResult::StaleTarget => unreachable!(),
         }
-        delivered.await.unwrap_or_else(|_| match self.phase() {
+        let delivered = tokio::select! {
+            biased;
+            result = delivered => result,
+            _ = self.cancellation.cancelled() => return CommandResult::RunEnded,
+        };
+        delivered.unwrap_or_else(|_| match self.phase() {
             RunPhase::Running => CommandResult::RunEnded,
             RunPhase::Finalizing => CommandResult::RunClosing,
             RunPhase::Ended => CommandResult::RunEnded,

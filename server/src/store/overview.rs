@@ -201,7 +201,7 @@ fn token_usage_buckets(
     )
 }
 
-fn fresh_input_sql() -> &'static str {
+pub(super) fn fresh_input_sql() -> &'static str {
     "CASE
         WHEN request_type = 'anthropic' THEN MAX(0, COALESCE(input_tokens, 0))
         ELSE MAX(0, COALESCE(input_tokens, 0)

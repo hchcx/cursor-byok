@@ -6,7 +6,7 @@ use crate::{
     Result,
 };
 
-use super::{now_ms, BlobId, Store};
+use super::{compression, now_ms, BlobId, Store};
 
 #[derive(Clone, Debug)]
 pub(crate) struct BufferedCursorTraceChunk {
@@ -299,7 +299,7 @@ impl Store {
     ) -> Result<Vec<CursorRunTraceArtifact>> {
         let rows = sqlx::query(
             "SELECT a.seq, a.artifact_type, a.source, a.metadata_json,
-                    a.created_at_ms, b.data
+                    a.created_at_ms, b.data, b.encoding
              FROM cursor_run_trace_artifacts a
              JOIN blobs b ON b.blob_id = a.blob_id
              WHERE a.request_id = ? ORDER BY a.seq",
@@ -315,7 +315,7 @@ impl Store {
                     source: row.try_get("source")?,
                     metadata: serde_json::from_str(row.try_get("metadata_json")?)?,
                     created_at_ms: row.try_get("created_at_ms")?,
-                    data: row.try_get("data")?,
+                    data: compression::decode(row.try_get("data")?, row.try_get("encoding")?)?,
                 })
             })
             .collect()

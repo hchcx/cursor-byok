@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { api, configuredPluginModels, desktopRuntime, type Model, type ModelInput } from "../../shared/api";
+import { api, configuredPluginModels, desktopRuntime, type Model, type ModelInput, type ProviderConnection } from "../../shared/api";
 import { CursorCaGate, CursorCaProvider, CursorModelGate, CursorModelProvider } from "./CursorGates";
 import { CursorModelCards, cursorModelGroups, type CursorModelGroup, type CursorModelGrouping } from "./CursorModelCards";
+import { ProviderManager } from "./ProviderManager";
 import { CursorModelEditor, emptyCursorModelDraft, type CursorModelDraft } from "./CursorModelEditor";
 import { CursorModelTestResult, type CursorModelTestState } from "./CursorModelTestResult";
 import styles from "./CursorSettings.module.scss";
@@ -24,6 +25,13 @@ export function CursorSettingsPage() {
   const { models, cursorHarness, cursorBusy, plugins } = useAppStore();
   const navigate = useNavigate();
   const message = useMessage();
+  const [providers, setProviders] = useState<ProviderConnection[]>([]);
+  const [managing, setManaging] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void api.providers().then((items) => { if (active) setProviders(items); }, (cause) => { if (active) message(errorText(cause)); });
+    return () => { active = false; };
+  }, [models, managing, message]);
   const [draft, setDraft] = useState<CursorModelDraft | null>(null);
   const [editing, setEditing] = useState<Model | null>(null);
   const [modelOptions, setModelOptions] = useState<string[]>([]);
@@ -85,7 +93,7 @@ export function CursorSettingsPage() {
     setDraft(next);
   };
   const openEdit = (model: Model) => {
-    const hasBackupKeys = model.backup_api_key_count > 0;
+    const hasBackupKeys = !model.provider_id && model.backup_api_key_count > 0;
     const loadSeq = backupKeysLoad.current += 1;
     setEditing(model);
     setModelOptions([model.model_id]);
@@ -123,6 +131,8 @@ export function CursorSettingsPage() {
       const custom_headers = parseHeaders(draft.customHeadersText);
       const result = await api.discoverModels({
         type: draft.model.type,
+        provider_id: draft.model.provider_id,
+        model_hash: editing?.model_hash,
         base_url: draft.model.base_url.trim(),
         use_full_url: draft.model.use_full_url,
         api_key: draft.model.api_key.trim(),
@@ -216,7 +226,9 @@ export function CursorSettingsPage() {
     if (!saved) return;
     const savedModel = saved;
     setEditing(savedModel);
-    if (pending?.backupKeys.mode === "replace") {
+    if ((pending?.model.provider_id || "") !== (editing?.provider_id || "")) {
+      openEdit(savedModel);
+    } else if (pending?.backupKeys.mode === "replace") {
       // 控制台只能整体替换：保存成功且草稿未继续编辑时，收起输入并刷新服务端的实际数量。
       setDraft((current) => current === pending && current.backupKeys.mode === "replace" && current.backupKeys.replace
         ? { ...current, backupKeys: { ...current.backupKeys, replace: false, text: "", count: savedModel.backup_api_key_count } }
@@ -263,6 +275,7 @@ export function CursorSettingsPage() {
     }
     const created = await appStore.createModels([{
       ...modelInput(model),
+      copy_from: model.model_hash,
       sort_order: models.length + 1,
       display_name: displayName,
     }]);
@@ -294,8 +307,8 @@ export function CursorSettingsPage() {
         const input: ModelInput = {
           ...base,
           group_name,
-          ...(base_url ? { base_url } : {}),
-          ...(api_key ? { api_key } : {}),
+          ...(base_url && !model.provider_id ? { base_url } : {}),
+          ...(api_key && !model.provider_id ? { api_key } : {}),
         };
         if (input.group_name === (model.group_name ?? null)
           && input.base_url === model.base_url
@@ -382,7 +395,8 @@ export function CursorSettingsPage() {
         </div>}
       </div>
     </PageActions>
-    <PageActions><TooltipTrigger label={caReady ? t("添加模型") : t("请先初始化 CA")}><button className={controls.iconButton} aria-label={t("添加模型")} disabled={!caReady || cursorBusy} onClick={openNew}><Icon icon={addIcon} size="1.1em" /></button></TooltipTrigger></PageActions>
+    <ProviderManager open={managing} providers={providers} onChange={setProviders} onClose={() => setManaging(false)} />
+    <PageActions><button type="button" className={controls.secondary} onClick={() => setManaging(true)}>{t("供应商连接")}</button><TooltipTrigger label={caReady ? t("添加模型") : t("请先初始化 CA")}><button className={controls.iconButton} aria-label={t("添加模型")} disabled={!caReady || cursorBusy} onClick={openNew}><Icon icon={addIcon} size="1.1em" /></button></TooltipTrigger></PageActions>
     <PageContent title="Cursor" sections={[{ key: "cursor-settings", estimatedHeight: estimatedModelHeight, content }]} />
     <ConfirmDialog
       open={confirmDisableTakeover}
@@ -399,7 +413,7 @@ export function CursorSettingsPage() {
     </ConfirmDialog>
     <Modal fullHeight open={draft !== null} title={editing ? t("编辑模型") : t("添加模型")} banner={draft && (editorTesting || editorTestState) ? <CursorModelTestResult state={editorTestState} testing={editorTesting} /> : undefined} busy={cursorBusy || savingAndTesting} onClose={() => { backupKeysLoad.current += 1; if (editing && editorTesting) void cancelModelTest(editing.model_hash); setDraft(null); setEditing(null); }} onSubmit={() => void save()} submitLabel={t("保存")} secondaryAction={<button type="button" className={controls.secondary} disabled={cursorBusy || savingAndTesting} onClick={() => void (editorTesting && editing ? cancelModelTest(editing.model_hash) : saveAndTest())}>{savingAndTesting ? t("处理中…") : editorTesting ? t("取消测试") : t("保存并测试")}</button>}>
       {draft && <>
-        <CursorModelEditor draft={draft} modelOptions={modelOptions} discovering={discovering} onChange={setDraft} onDiscover={discover} backupKeysWarning={editing ? backupKeysEndpointWarning(draft, editing) : null} />
+        <CursorModelEditor providers={providers} editing={editing} draft={draft} modelOptions={modelOptions} discovering={discovering} onChange={setDraft} onDiscover={discover} backupKeysWarning={editing ? backupKeysEndpointWarning(draft, editing) : null} />
       </>}
     </Modal>
     <ConfirmDialog open={caCommand !== null} title={t("安装本地 CA")} cancelLabel={t("关闭")} confirmLabel={t("打开终端")} onCancel={() => setCaCommand(null)} onConfirm={openCaTerminal}>
@@ -410,6 +424,7 @@ export function CursorSettingsPage() {
         <FormField label={t("分组名称")} hint={t("应用于该分组下的全部模型，并作为 Cursor 模型选择器中的徽章标签；清空则恢复显示服务器域名。")}>
           <TextInput placeholder={settingsGroup.key} value={groupNameDraft} onChange={(event) => setGroupNameDraft(event.target.value)} />
         </FormField>
+        {settingsGroup.models.some((model) => model.provider_id) && <span className={styles.backupKeysHint}>{t("共享连接请在供应商连接中修改。")}</span>}
         <FormField label={t("服务器地址")} hint={t("修改后应用于该分组下的全部模型；留空保持各模型现有配置不变。")}>
           <TextInput placeholder={t("留空保持不变")} value={groupBaseUrlDraft} onChange={(event) => setGroupBaseUrlDraft(event.target.value)} />
         </FormField>
@@ -458,7 +473,7 @@ function draftInput(draft: CursorModelDraft, original: Model | null): ModelInput
     custom_headers: parseHeaders(draft.customHeadersText),
     anthropic_extra_params: parseObject(draft.anthropicExtraParamsText, t("Anthropic 额外参数")),
   };
-  if (!model.display_name || !model.base_url || !model.api_key || !model.tooltip_data || !model.model_id) throw new Error(t("服务器地址或完整请求 URL、API Key、模型名称、显示名称和备注不能为空"));
+  if (!model.display_name || (!model.provider_id && (!model.base_url || (!model.api_key && !original))) || !model.tooltip_data || !model.model_id) throw new Error(t("服务器地址或完整请求 URL、API Key、模型名称、显示名称和备注不能为空"));
   for (const [label, value] of [[t("上下文窗口 Token"), model.context_window_tokens], [t("最大输出 Token"), model.type === "anthropic" ? model.anthropic_max_tokens : model.max_completion_tokens], [t("思考预算 Token"), model.thinking_budget_tokens]] as const) {
     if (value !== null && (!Number.isSafeInteger(value) || value <= 0)) throw new Error(t("{label} 必须是大于 0 的整数", { label }));
   }
@@ -468,7 +483,7 @@ function draftInput(draft: CursorModelDraft, original: Model | null): ModelInput
   }
   const backupKeysWarning = backupKeysEndpointWarning(draft, original);
   if (backupKeysWarning) throw new Error(backupKeysWarning);
-  const backupKeys = backupKeysSubmission(draft);
+  const backupKeys = draft.model.provider_id ? undefined : backupKeysSubmission(draft);
   if (backupKeys) model.backup_api_keys = backupKeys;
   return model;
 }
@@ -504,7 +519,7 @@ function requestEndpointChanged(original: Model, draft: CursorModelDraft): boole
  * 就地提示并阻止保存；未编辑密钥时不提示，交给后端明确拒绝。
  */
 function backupKeysEndpointWarning(draft: CursorModelDraft, original: Model | null): string | null {
-  if (!original || !requestEndpointChanged(original, draft)) return null;
+  if (draft.model.provider_id || !original || !requestEndpointChanged(original, draft)) return null;
   const backupKeys = draft.backupKeys;
   if (backupKeys.mode !== "editable" || backupKeys.state !== "ready") return null;
   const submitted = backupKeysSubmission(draft);

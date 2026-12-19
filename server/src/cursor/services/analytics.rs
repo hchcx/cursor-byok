@@ -1,7 +1,7 @@
 //! Implements Cursor analytics endpoints and event handling.
 use axum::{
     body::{Body, Bytes},
-    extract::Extension,
+    extract::{Extension, State},
     http::{header, HeaderValue, Request, Response, StatusCode},
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -27,39 +27,44 @@ struct BootstrapStatsigResponse {
 }
 
 pub async fn bootstrap_statsig(
+    State(registry): State<crate::cursor::TransportRegistry>,
     Extension(upstream): Extension<proxy::CursorProxy>,
     request: Request<Body>,
 ) -> Result<Response<Body>> {
+    let traditional = registry.store().agent_mode().await? == crate::store::AgentMode::Traditional;
     match proxy::forward_buffered(&upstream, request).await {
-        Ok(response) if response.status.is_success() => match patch_upstream(response) {
+        Ok(response) if response.status.is_success() => match patch_upstream(response, traditional)
+        {
             Ok(response) => Ok(response),
             Err(error) => {
                 tracing::warn!(%error, "Cursor Statsig bootstrap was invalid; using local bootstrap");
-                local_response()
+                local_response(traditional)
             }
         },
         Ok(response) => {
             tracing::warn!(status = %response.status, "Cursor Statsig bootstrap was rejected; using local bootstrap");
-            local_response()
+            local_response(traditional)
         }
         Err(error) => {
             tracing::warn!(%error, "Cursor Statsig bootstrap was unavailable; using local bootstrap");
-            local_response()
+            local_response(traditional)
         }
     }
 }
 
-fn patch_upstream(response: proxy::BufferedResponse) -> Result<Response<Body>> {
+fn patch_upstream(response: proxy::BufferedResponse, traditional: bool) -> Result<Response<Body>> {
     let (framed, payload) = unary_payload(&response.body)?;
     let mut message = BootstrapStatsigResponse::decode(payload)?;
     let mut config = serde_json::from_str::<Value>(&message.config)?;
     enable_agent_retries(&mut config)?;
-    disable_agent_host(&mut config)?;
+    if traditional {
+        disable_agent_host(&mut config)?;
+    }
     message.config = serde_json::to_string(&config)?;
     Ok(response.with_body(encode_unary(&message, framed)))
 }
 
-fn local_response() -> Result<Response<Body>> {
+fn local_response(traditional: bool) -> Result<Response<Body>> {
     let generated_at_ms = chrono::Utc::now().timestamp_millis() as u64;
     let mut config = json!({
         "feature_gates": {},
@@ -78,7 +83,9 @@ fn local_response() -> Result<Response<Body>> {
         "time": generated_at_ms
     });
     enable_agent_retries(&mut config)?;
-    disable_agent_host(&mut config)?;
+    if traditional {
+        disable_agent_host(&mut config)?;
+    }
     let message = BootstrapStatsigResponse {
         config: serde_json::to_string(&config)?,
         generated_at_ms,
@@ -169,10 +176,7 @@ fn disabled_gate(name: &str) -> Value {
     })
 }
 
-/// Forces Cursor to use the legacy agent.v1 BidiAppend protocol instead of the
-/// newer RunInference path introduced in 3.32.x. Without this, the agent host
-/// local-loop sends `RunInferenceClientMessage` payloads that the BYOK server
-/// cannot decode (wire type mismatch).
+/// Only opt out of the native loop when explicitly requested by the user.
 fn disable_agent_host(config: &mut Value) -> Result<()> {
     let host_key = statsig_key(config, AGENT_HOST_GATE);
     let loop_key = statsig_key(config, AGENT_HOST_LOCAL_LOOP_GATE);
@@ -222,6 +226,18 @@ fn encode_unary(message: &impl Message, framed: bool) -> Bytes {
 mod tests {
     use super::*;
 
+    #[test]
+    fn follow_mode_does_not_invent_host_gates() {
+        let response = local_response(false).unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut config = json!({"feature_gates":{"cursor_agent_host":{"value":true},"agent_host_local_loop":{"value":false}}});
+        enable_agent_retries(&mut config).unwrap();
+        assert_eq!(config["feature_gates"][AGENT_HOST_GATE]["value"], true);
+        assert_eq!(
+            config["feature_gates"][AGENT_HOST_LOCAL_LOOP_GATE]["value"],
+            false
+        );
+    }
     #[test]
     fn disables_agent_host_gates_in_local_bootstrap() {
         let mut config = json!({

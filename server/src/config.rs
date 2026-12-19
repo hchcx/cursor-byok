@@ -14,18 +14,29 @@ const DEFAULT_PROVIDER_REQUEST_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const DEFAULT_PROVIDER_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 pub fn managed_data_dir() -> Result<PathBuf> {
-    let home_dir = dirs::home_dir()
-        .ok_or_else(|| Error::Config("cannot resolve user home directory".into()))?;
-    let data_dir = home_dir.join(DATA_DIR_NAME);
+    let data_dir = application_home()?.join(DATA_DIR_NAME);
     fs::create_dir_all(&data_dir)?;
     #[cfg(unix)]
     fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o700))?;
     Ok(data_dir)
 }
 
+// Windows resolves the profile via Known Folders, not HOME. Allow debug builds
+// and integration tests to isolate all managed data without changing the OS profile.
+fn application_home() -> Result<PathBuf> {
+    #[cfg(debug_assertions)]
+    if let Some(path) = env::var_os("CURSOR_BYOK_TEST_HOME") {
+        let path = PathBuf::from(path);
+        if !path.is_absolute() {
+            return Err(Error::Config("test home must be absolute".into()));
+        }
+        return Ok(path);
+    }
+    dirs::home_dir().ok_or_else(|| Error::Config("cannot resolve user home directory".into()))
+}
+
 pub fn v0049_config_path() -> Result<PathBuf> {
-    let home_dir = dirs::home_dir()
-        .ok_or_else(|| Error::Config("cannot resolve user home directory".into()))?;
+    let home_dir = application_home()?;
     Ok(home_dir
         .join(V0049_DATA_DIR_NAME)
         .join(V0049_CONFIG_FILE_NAME))

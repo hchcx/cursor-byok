@@ -201,6 +201,19 @@ fn requested_commit_locale(headers: &HeaderMap) -> CommitPromptLocale {
         .unwrap_or(CommitPromptLocale::EnUs)
 }
 
+pub async fn get_agent_mode(
+    State(service): State<ControlService>,
+) -> Result<Json<crate::store::AgentMode>> {
+    Ok(Json(service.store.agent_mode().await?))
+}
+pub async fn update_agent_mode(
+    State(service): State<ControlService>,
+    Json(mode): Json<crate::store::AgentMode>,
+) -> Result<Json<crate::store::AgentMode>> {
+    service.store.set_agent_mode(mode).await?;
+    Ok(Json(mode))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

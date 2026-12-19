@@ -183,7 +183,16 @@ async fn v0_1_5_beta_1_schema_upgrades_to_checkpoints_without_losing_rows() {
 #[tokio::test]
 async fn checkpoint_dependencies_are_content_addressed_without_a_persistent_stream_outbox() {
     let (_directory, store) = fixtures::temp_store().await;
-    let child = store.put_blob(b"message", &[]).await.unwrap();
+    let message = b"checkpoint message".repeat(1024);
+    let child = store.put_blob(&message, &[]).await.unwrap();
+    assert_eq!(child, BlobId::digest(&message));
+    assert_eq!(store.put_blob(&message, &[]).await.unwrap(), child);
+    let encodings: Vec<String> = sqlx::query_scalar("SELECT encoding FROM blobs WHERE blob_id = ?")
+        .bind(child.as_bytes().as_slice())
+        .fetch_all(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(encodings, ["gzip"]);
     let root = store
         .put_blob(
             b"checkpoint",
@@ -195,7 +204,7 @@ async fn checkpoint_dependencies_are_content_addressed_without_a_persistent_stre
         .await
         .unwrap();
     assert_eq!(root, BlobId::digest(b"checkpoint"));
-    assert_eq!(store.get_blob(&child).await.unwrap().unwrap(), b"message");
+    assert_eq!(store.get_blob(&child).await.unwrap().unwrap(), message);
     let closure = store
         .blob_closure(std::slice::from_ref(&root))
         .await

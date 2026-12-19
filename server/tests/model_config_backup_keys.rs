@@ -245,3 +245,133 @@ async fn invalid_backup_keys_are_rejected_without_echoing_the_value() {
     };
     assert!(!message.contains("bad"));
 }
+
+#[tokio::test]
+async fn protected_configuration_reopens_and_masked_edits_keep_real_credentials() {
+    let (dir, store) = temp_store().await;
+    let mut input = model_input("secret-test");
+    input.base_url = "https://provider.example/v1?token=query-secret".into();
+    input.custom_headers_enabled = true;
+    input.custom_headers = serde_json::json!({"X-Private": "header-secret"});
+    input.backup_api_keys = Some(vec!["backup-secret".into(), "last-secret".into()]);
+    let model = store.create_model(&input).await.unwrap();
+    let public = serde_json::to_string(&model).unwrap();
+    let file = std::fs::read_to_string(dir.path().join("models.json")).unwrap();
+    for secret in [
+        "query-secret",
+        "header-secret",
+        "primary-key",
+        "backup-secret",
+        "last-secret",
+    ] {
+        assert!(
+            !public.contains(secret)
+                && !file.contains(secret)
+                && !format!("{model:?}").contains(secret)
+        );
+    }
+    let mut edit: ModelConfigInput = serde_json::from_str(&public).unwrap();
+    edit.tooltip_data = "edited".into();
+    let saved = store.update_model(&model.model_hash, &edit).await.unwrap();
+    assert_eq!(saved.model_hash, model.model_hash);
+    store.pool().close().await;
+    let url = format!("sqlite://{}", dir.path().join("test.db").display());
+    let reopened = cursor_server::store::Store::connect(&url).await.unwrap();
+    let actual = reopened.model(&model.model_hash).await.unwrap().unwrap();
+    assert_eq!(actual.api_key, input.api_key);
+    assert_eq!(actual.base_url, input.base_url);
+    assert_eq!(actual.custom_headers, input.custom_headers);
+    assert_eq!(backup_keys(&actual), vec!["backup-secret", "last-secret"]);
+    assert_eq!(actual.tooltip_data, "edited");
+    std::fs::write(dir.path().join("models.json"), "broken").unwrap();
+    assert!(reopened.delete_model(&model.model_hash).await.is_err());
+    assert!(reopened.model(&model.model_hash).await.unwrap().is_some());
+    assert!(cursor_server::store::Store::connect(&url).await.is_err());
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("models.json")).unwrap(),
+        "broken"
+    );
+}
+
+#[tokio::test]
+async fn upgrade_rejects_an_unrelated_file_then_preserves_the_legacy_snapshot_once() {
+    use cursor_server::store::Store;
+    use sqlx::migrate::Migrator;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("legacy.db");
+    let url = format!("sqlite://{}", db.display());
+    let pool = sqlx::SqlitePool::connect(&format!("{url}?mode=rwc"))
+        .await
+        .unwrap();
+    static ALL: Migrator = sqlx::migrate!("./migrations");
+    let before = Migrator {
+        migrations: std::borrow::Cow::Owned(
+            // Production initializes with normalized LF migrations even on mixed
+            // Windows checkouts; mimic that checksum policy in the fixture.
+            ALL.iter()
+                .filter(|m| m.version < 15)
+                .map(|m| {
+                    sqlx::migrate::Migration::new(
+                        m.version,
+                        m.description.clone(),
+                        m.migration_type,
+                        std::borrow::Cow::Owned(m.sql.replace("\r\n", "\n")),
+                        m.no_tx,
+                    )
+                })
+                .collect(),
+        ),
+        ..Migrator::DEFAULT
+    };
+    before.run(&pool).await.unwrap();
+    sqlx::query(r#"INSERT INTO model_configs(model_hash,sort_order,display_name,model_type,base_url,use_full_url,api_key,tooltip_data,model_id,backup_api_keys_json,max_concurrency_per_key,enabled,auto_disable,disabled_reason,disabled_at_ms,created_at_ms,updated_at_ms) VALUES ('stable-id', 7,'Legacy','gemini','https://gateway.test/path?key=secret-query',1,'legacy-primary','note','gemini-model','["legacy-backup"]',4,0,1,'invalid_api_key',11,10,12)"#).execute(&pool).await.unwrap();
+    pool.close().await;
+    let file = dir.path().join("models.json");
+    std::fs::write(&file, "unrelated").unwrap();
+    assert!(matches!(Store::connect(&url).await, Err(Error::Config(_))));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "unrelated");
+    std::fs::remove_file(&file).unwrap();
+    let store = Store::connect(&url).await.unwrap();
+    let m = store.model("stable-id").await.unwrap().unwrap();
+    assert_eq!(m.api_key, "legacy-primary");
+    assert_eq!(backup_keys(&m), ["legacy-backup"]);
+    assert_eq!(
+        (
+            m.sort_order,
+            m.max_concurrency_per_key,
+            m.created_at_ms,
+            m.updated_at_ms
+        ),
+        (7, 4, 10, 12)
+    );
+    assert!(!m.enabled && m.auto_disable && m.use_full_url);
+    assert_eq!(m.disabled_at_ms, Some(11));
+    assert_eq!(m.disabled_reason.as_deref(), Some("invalid_api_key"));
+    assert_eq!(
+        m.request_url().unwrap(),
+        "https://gateway.test/path?key=secret-query"
+    );
+    assert!(!std::fs::read_to_string(&file)
+        .unwrap()
+        .contains("secret-query"));
+    let legacy: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM sqlite_master WHERE name = 'model_configs'")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(legacy, 0);
+    sqlx::query("INSERT INTO model_credentials(id,secret_json) VALUES ('interrupted','{}')")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    store.pool().close().await;
+    let store = Store::connect(&url).await.unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM model_credentials")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    std::fs::remove_file(&file).unwrap();
+    assert!(Store::connect(&url).await.is_err());
+    assert!(!file.exists());
+}

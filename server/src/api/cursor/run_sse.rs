@@ -4,18 +4,117 @@ use axum::{
     http::{header, HeaderValue, Response, StatusCode},
 };
 use bytes::Bytes;
-use std::convert::Infallible;
+use std::{convert::Infallible, time::Instant};
 use tokio::sync::mpsc;
 use tokio_stream::StreamExt;
 
 use crate::{
     cursor::{
+        inference::InferenceSessionHandle,
         protocol::connect::{self, END_STREAM_FLAG},
         services::observability::CursorTraceRecorder,
         transport::{TransportHandle, TransportRegistry},
     },
-    Result,
+    Error, Result,
 };
+
+pub async fn stream_inference(
+    registry: &TransportRegistry,
+    request_id: &str,
+) -> Result<Response<Body>> {
+    let handle = registry
+        .local_inference(request_id)
+        .await
+        .ok_or_else(|| Error::Protocol("local RunInference session is unavailable".into()))?;
+    let receiver = handle.subscribe();
+    let trace = Some(handle.trace().clone());
+    if let Some(trace) = &trace {
+        trace.response_started(StatusCode::OK.as_u16());
+    }
+    let body_stream = local_inference_body_stream(receiver, handle, trace);
+    let mut response = Response::new(Body::from_stream(body_stream));
+    *response.status_mut() = StatusCode::OK;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    response
+        .headers_mut()
+        .insert("connect-protocol-version", HeaderValue::from_static("1"));
+    Ok(response)
+}
+
+fn local_inference_body_stream(
+    mut receiver: mpsc::UnboundedReceiver<Bytes>,
+    handle: InferenceSessionHandle,
+    trace: Option<CursorTraceRecorder>,
+) -> impl tokio_stream::Stream<Item = std::result::Result<Bytes, Infallible>> {
+    let guard = LocalInferenceGuard::new(handle);
+    async_stream::stream! {
+        let mut guard = guard;
+        let mut trace = TraceStreamSink::new(trace, "byok_server");
+        while let Some(chunk) = receiver.recv().await {
+            let terminal = is_end_stream_frame(&chunk);
+            trace.chunk(&chunk);
+            if terminal {
+                guard.complete();
+                let error = end_stream_error(&chunk);
+                trace.finish(error);
+            }
+            yield Ok::<Bytes, Infallible>(chunk);
+            if terminal {
+                return;
+            }
+        }
+        guard.complete();
+        trace.finish(None);
+    }
+}
+
+struct LocalInferenceGuard {
+    handle: InferenceSessionHandle,
+    completed: bool,
+    started: Instant,
+}
+
+impl LocalInferenceGuard {
+    fn new(handle: InferenceSessionHandle) -> Self {
+        tracing::info!(
+            request_id = handle.request_id(),
+            "Cursor diagnostic: local inference stream started"
+        );
+        Self {
+            handle,
+            completed: false,
+            started: Instant::now(),
+        }
+    }
+
+    fn complete(&mut self) {
+        tracing::info!(
+            request_id = self.handle.request_id(),
+            elapsed_ms = self.started.elapsed().as_millis(),
+            "Cursor diagnostic: local inference stream completed"
+        );
+        self.completed = true;
+    }
+}
+
+impl Drop for LocalInferenceGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            tracing::info!(
+                request_id = self.handle.request_id(),
+                elapsed_ms = self.started.elapsed().as_millis(),
+                "Cursor diagnostic: local inference stream closed by client before completion"
+            );
+            self.handle.disconnect();
+        }
+    }
+}
 
 pub async fn stream(registry: &TransportRegistry, request_id: &str) -> Result<Response<Body>> {
     let handle = registry.get_or_create(request_id).await?;
@@ -53,7 +152,13 @@ fn local_body_stream(
             trace.chunk(&chunk);
             if terminal {
                 guard.complete();
-                trace.finish(end_stream_error(&chunk));
+                let error = end_stream_error(&chunk);
+                tracing::info!(
+                    request_id = guard.handle.request_id(),
+                    failed = error.is_some(),
+                    "Cursor diagnostic: local response terminal frame ready"
+                );
+                trace.finish(error);
             }
             yield Ok::<Bytes, Infallible>(chunk);
             if terminal {
@@ -98,17 +203,28 @@ fn end_stream_error(frame: &Bytes) -> Option<String> {
 struct LocalRunGuard {
     handle: TransportHandle,
     completed: bool,
+    started: Instant,
 }
 
 impl LocalRunGuard {
     fn new(handle: TransportHandle) -> Self {
+        tracing::info!(
+            request_id = handle.request_id(),
+            "Cursor diagnostic: local response stream started"
+        );
         Self {
             handle,
             completed: false,
+            started: Instant::now(),
         }
     }
 
     fn complete(&mut self) {
+        tracing::info!(
+            request_id = self.handle.request_id(),
+            elapsed_ms = self.started.elapsed().as_millis(),
+            "Cursor diagnostic: local response stream completed"
+        );
         self.completed = true;
     }
 }
@@ -116,6 +232,11 @@ impl LocalRunGuard {
 impl Drop for LocalRunGuard {
     fn drop(&mut self) {
         if !self.completed {
+            tracing::warn!(
+                request_id = self.handle.request_id(),
+                elapsed_ms = self.started.elapsed().as_millis(),
+                "Cursor diagnostic: local response stream dropped before completion"
+            );
             let handle = self.handle.clone();
             tokio::spawn(async move {
                 handle.disconnect().await;
@@ -124,10 +245,8 @@ impl Drop for LocalRunGuard {
     }
 }
 
-pub async fn upstream(
-    registry: TransportRegistry,
-    request_id: String,
-    generation: u64,
+pub(super) fn upstream(
+    guard: UpstreamRunGuard,
     response: Response<Body>,
     trace: Option<CursorTraceRecorder>,
 ) -> Response<Body> {
@@ -136,11 +255,7 @@ pub async fn upstream(
         trace.response_started(parts.status.as_u16());
     }
     let stream = async_stream::stream! {
-        let _guard = UpstreamRunGuard {
-            registry,
-            request_id,
-            generation,
-        };
+        let _guard = guard;
         let mut trace = TraceStreamSink::new(trace, "cursor_official");
         let mut body = body.into_data_stream();
         while let Some(chunk) = body.next().await {
@@ -218,10 +333,20 @@ impl Drop for TraceStreamSink {
     }
 }
 
-struct UpstreamRunGuard {
+pub(super) struct UpstreamRunGuard {
     registry: TransportRegistry,
     request_id: String,
     generation: u64,
+}
+
+impl UpstreamRunGuard {
+    pub(super) fn new(registry: TransportRegistry, request_id: String, generation: u64) -> Self {
+        Self {
+            registry,
+            request_id,
+            generation,
+        }
+    }
 }
 
 impl Drop for UpstreamRunGuard {

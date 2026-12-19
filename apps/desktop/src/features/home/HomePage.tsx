@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { api, pluginText, type Overview } from "../../shared/api";
+import { useBillingVersion } from "../billing/useBilling";
+import { billingApi, type UsagePrice, api, pluginText, type Overview } from "../../shared/api";
 import { ContributionCalendarChart } from "./charts/ContributionCalendarChart";
 import { DailyTokenUsageChart } from "./charts/DailyTokenUsageChart";
 import { HomeMetrics } from "./metrics/HomeMetrics";
@@ -67,12 +68,19 @@ export function HomePage() {
   const [rangeOverview, setRangeOverview] = useState<Overview | null>(null);
   const [rangeBusy, setRangeBusy] = useState(false);
   const [refreshVersion, setRefreshVersion] = useState(0);
+  const billingVersion = useBillingVersion();
+  const [usage, setUsage] = useState<UsagePrice[]>();
   const selectedRange = preset === "custom" ? customRange : presetRange(preset);
 
   useEffect(() => {
     if (!selectedRange) return;
     let active = true;
     setRangeBusy(true);
+    setUsage(undefined);
+    void billingApi.usage({
+      start_ms: String(selectedRange.startMs), end_ms: String(selectedRange.endMs),
+      ...(appliedModels.length ? { model_hashes: JSON.stringify(appliedModels) } : {}),
+    }).then((rows) => { if (active) setUsage(rows); }).catch(() => { if (active) setUsage(undefined); });
     void api.overview({
       ...selectedRange,
       modelHashes: appliedModels,
@@ -82,7 +90,7 @@ export function HomePage() {
       if (active) setRangeBusy(false);
     });
     return () => { active = false; };
-  }, [preset, customRange, overview, refreshVersion, appliedModels]);
+  }, [preset, customRange, overview, refreshVersion, appliedModels, billingVersion]);
 
   const filteredOverview = rangeOverview ?? overview;
   const dailyTokenUsage = filteredOverview.token_usage_series.map((bucket) => ({
@@ -170,9 +178,8 @@ export function HomePage() {
     {
       key: "metrics",
       estimatedHeight: 130,
-      content: <HomeMetrics data={metrics} refreshVersion={refreshVersion} />,
+      content: <HomeMetrics usage={usage} data={metrics} refreshVersion={refreshVersion} />,
     },
-
     {
       key: "activity",
       estimatedHeight: 106,

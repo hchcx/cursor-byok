@@ -15,6 +15,7 @@ use crate::{
         run_sse,
     },
     cursor::{
+        inference,
         protocol::{
             connect,
             proto::{agent::v1 as agent, aiserver::v1 as ai},
@@ -23,7 +24,7 @@ use crate::{
             account, analytics, commit_message, compatibility, entitlement::FreeEntitlementCache,
             knowledge, model_catalog, server_config, tab,
         },
-        transport::{TransportParent, TransportRegistry},
+        transport::{TransportParent, TransportRegistry, TransportRoute, UpstreamKind},
     },
     model::ConversationId,
     Result,
@@ -48,6 +49,10 @@ fn router_with_proxy(
     Router::new()
         .route("/__byok-api__/healthz", get(health))
         .route("/agent.v1.AgentService/RunSSE", post(run_sse_handler))
+        .route(
+            "/aiserver.v1.InferenceService/RunInferenceSSE",
+            post(run_sse_handler),
+        )
         .route("/aiserver.v1.BidiService/BidiAppend", post(bidi_handler))
         .route(
             "/aiserver.v1.AiService/AvailableDocs",
@@ -196,7 +201,13 @@ async fn run_sse_handler(
 ) -> Result<Response<Body>> {
     let (parts, body) = buffered(request).await?;
     let request: agent::BidiRequestId = connect::decode_unary(&body)?;
-    let route = registry.wait_route(&request.request_id).await;
+    let native = parts.uri.path() == "/aiserver.v1.InferenceService/RunInferenceSSE";
+    let route = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        registry.wait_route(&request.request_id),
+    )
+    .await
+    .map_err(|_| crate::Error::Protocol("timed out waiting for the first BidiAppend".into()))?;
     let trace = registry.trace(&request.request_id);
     trace.resume();
     trace.request(
@@ -205,24 +216,23 @@ async fn run_sse_handler(
         serde_json::json!({"request_id": request.request_id}),
     );
     match route {
-        crate::cursor::transport::TransportRoute::Local => {
-            run_sse::stream(&registry, &request.request_id).await
+        TransportRoute::Local if !native => run_sse::stream(&registry, &request.request_id).await,
+        TransportRoute::LocalInference if native => {
+            run_sse::stream_inference(&registry, &request.request_id).await
         }
-        crate::cursor::transport::TransportRoute::Upstream(generation) => {
+        TransportRoute::Upstream(route) if native == (route.kind == UpstreamKind::Inference) => {
+            let guard =
+                run_sse::UpstreamRunGuard::new(registry, request.request_id, route.generation);
             let response = proxy::forward(
                 Extension(proxy),
                 Request::from_parts(parts, Body::from(body)),
             )
             .await?;
-            Ok(run_sse::upstream(
-                registry,
-                request.request_id,
-                generation,
-                response,
-                Some(trace),
-            )
-            .await)
+            Ok(run_sse::upstream(guard, response, Some(trace)))
         }
+        _ => Err(crate::Error::Protocol(
+            "stream protocol does not match request_id".into(),
+        )),
     }
 }
 
@@ -233,6 +243,80 @@ async fn bidi_handler(
 ) -> Result<Response<Body>> {
     let (parts, body) = buffered(request).await?;
     let request: ai::BidiAppendRequest = connect::decode_unary(&body)?;
+    let id = bidi::request_id(&request)?;
+    if request.append_seqno < 0 {
+        return Err(crate::Error::Protocol(
+            "negative BidiAppend sequence".into(),
+        ));
+    }
+    if request.append_seqno > 0
+        && registry.local(id).await.is_none()
+        && registry.local_inference(id).await.is_none()
+        && !registry.upstream(id).await
+    {
+        // A later append can reach the HTTP server while the initial model lookup is pending.
+        tokio::time::timeout(std::time::Duration::from_secs(2), registry.wait_route(id))
+            .await
+            .map_err(|_| crate::Error::Protocol("missing initial BidiAppend".into()))?;
+    }
+    if let Some(handle) = registry.local_inference(id).await {
+        handle
+            .append(request.append_seqno, bidi::payload_bytes(&request)?)
+            .await?;
+        return Ok(append_response());
+    }
+    if registry.upstream(id).await && request.append_seqno > 0 {
+        return proxy::forward(
+            Extension(proxy),
+            Request::from_parts(parts, Body::from(body)),
+        )
+        .await;
+    }
+    if let Some((payload, run)) = bidi::decode_inference_run_request(&request) {
+        let model = run
+            .requested_model
+            .as_ref()
+            .map(|m| m.model_id.as_str())
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| crate::Error::Protocol("native request needs a model".into()))?;
+        if inference::is_local_model_id(model, registry.store()).await? {
+            registry
+                .trace(id)
+                .begin(Some(&run.conversation_id), "local_byok", Some(model));
+            let handle = registry.open_local_inference(id).await?;
+            handle.append(0, payload).await?;
+            return Ok(append_response());
+        }
+        let route = registry.mark_upstream(id, UpstreamKind::Inference).await?;
+        let trace = registry.trace(id);
+        trace.begin(Some(&run.conversation_id), "cursor_official", Some(model));
+        trace.request("bidi_request",body.clone(),serde_json::json!({"append_seqno":0,"accepted":true,"route_outcome":"upstream","protocol":"RunInference"}));
+        let response = proxy::forward(
+            Extension(proxy),
+            Request::from_parts(parts, Body::from(body)),
+        )
+        .await;
+        if !matches!(&response, Ok(r) if r.status().is_success()) {
+            registry.finish_upstream(id.to_owned(), route.generation);
+        }
+        return response;
+    }
+    if bidi::is_inference_resume(&request) && registry.local(id).await.is_none() {
+        if registry
+            .upstream_route(id)
+            .await
+            .is_some_and(|route| route.kind == UpstreamKind::Inference)
+        {
+            return proxy::forward(
+                Extension(proxy),
+                Request::from_parts(parts, Body::from(body)),
+            )
+            .await;
+        }
+        return Err(crate::Error::Protocol(
+            "cannot resume an unowned inference request".into(),
+        ));
+    }
     let decoded = bidi::decode(&request)?;
     let first_model = decoded.model_id().map(str::to_owned);
     let conversation_id = decoded.conversation_id().map(str::to_owned);
@@ -304,7 +388,9 @@ async fn bidi_handler(
     }
     if !local {
         if first_model.is_some() {
-            registry.mark_upstream(&decoded.request_id).await;
+            registry
+                .mark_upstream(&decoded.request_id, UpstreamKind::Agent)
+                .await?;
         }
         trace.request(
             "bidi_request",
@@ -353,13 +439,17 @@ async fn bidi_handler(
             return Err(error);
         }
     }
+    Ok(append_response())
+}
+
+fn append_response() -> Response<Body> {
     let mut response = Response::new(axum::body::Body::empty());
     *response.status_mut() = StatusCode::OK;
     response.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/proto"),
     );
-    Ok(response)
+    response
 }
 
 /// Cursor 3.32.24 can start a background completion on a fresh request id
@@ -430,3 +520,7 @@ fn header_text<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>
         .transpose()
         .map_err(|error| crate::Error::Protocol(format!("invalid {name} header: {error}")))
 }
+
+#[cfg(test)]
+#[path = "handlers_tests.rs"]
+mod tests;

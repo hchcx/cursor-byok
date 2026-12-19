@@ -337,3 +337,80 @@ async fn re_enabling_clears_the_disabled_state() {
     assert_eq!(enabled.disabled_reason, None);
     assert_eq!(enabled.disabled_at_ms, None);
 }
+
+#[tokio::test]
+async fn provider_api_discovers_locally_and_links_without_disclosing_credentials() {
+    use axum::{body::to_bytes, http::HeaderMap, routing::get, Json};
+    use serde_json::{json, Value};
+    async fn call(router: &axum::Router, method: &str, path: &str, body: Value) -> Value {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(format!("/__byok-api__/api/{path}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            response.status().is_success(),
+            "{path}: {}",
+            response.status()
+        );
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        for secret in [
+            "provider-primary",
+            "provider-extra",
+            "provider-backup",
+            "primary-key",
+        ] {
+            assert!(!text.contains(secret));
+        }
+        serde_json::from_slice(&bytes).unwrap()
+    }
+    let (api, _, store, _directory, hash) = setup(Some(true), None).await;
+    let upstream = axum::Router::new().route(
+        "/v1/models",
+        get(|headers: HeaderMap| async move {
+            assert_eq!(headers["authorization"], "Bearer provider-primary");
+            assert_eq!(headers["x-gateway"], "provider-extra");
+            Json(json!({"data":[{"id":"local-model"}]}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+    let provider=call(&api,"POST","providers",json!({"name":"Local", "base_url":url,
+        "api_key":"provider-primary","backup_api_keys":["provider-backup"],"custom_headers_enabled":true,
+        "custom_headers":{"x-gateway":"provider-extra"}})).await;
+    let id = provider["id"].as_str().unwrap();
+    let count = call(
+        &api,
+        "POST",
+        &format!("providers/{id}/test"),
+        json!({"type":"openai"}),
+    )
+    .await;
+    assert_eq!(count, 1);
+    server.abort();
+    let mut model = call(&api, "GET", "models", Value::Null).await[0].clone();
+    model["provider_id"] = json!(id);
+    let mut linked = call(&api, "PUT", &format!("models/{hash}"), model).await;
+    assert_eq!(linked["provider_id"], id);
+    assert_eq!(linked["backup_api_key_count"], 1);
+    assert_eq!(
+        store.model(&hash).await.unwrap().unwrap().api_key,
+        "provider-primary"
+    );
+    linked["provider_id"] = Value::Null;
+    let detached = call(&api, "PUT", &format!("models/{hash}"), linked).await;
+    assert!(detached["provider_id"].is_null());
+    assert_eq!(
+        store.model(&hash).await.unwrap().unwrap().api_key,
+        "primary-key"
+    );
+}

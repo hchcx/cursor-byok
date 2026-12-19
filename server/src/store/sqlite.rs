@@ -15,6 +15,7 @@ use super::{migrations, storage::StorageMaintenance, writer::WriteCoordinator};
 
 #[derive(Clone)]
 pub struct Store {
+    pub(super) model_file: Arc<super::model_file::ModelFile>,
     pub(crate) pool: SqlitePool,
     pub(crate) writes: WriteCoordinator,
     pub(crate) database_path: PathBuf,
@@ -47,7 +48,9 @@ impl Store {
         {
             tracing::warn!(%error, "WAL truncate on startup failed");
         }
+        let model_file = super::model_file::ModelFile::open(&pool, &database_path).await?;
         Ok(Self {
+            model_file: Arc::new(model_file),
             pool,
             writes: WriteCoordinator::default(),
             database_path,
