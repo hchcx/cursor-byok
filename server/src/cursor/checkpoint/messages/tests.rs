@@ -8,7 +8,69 @@ use crate::model::{
     ProjectedMessage, ProviderReplayState, Role, ToolCall, ToolResultContent, ToolRoundAssistant,
 };
 
-use super::{decode, decode_pending, encode::wire_message, staged_tool_round};
+use super::{decode, decode_pending, encode::wire_message, stable_messages, staged_tool_round};
+
+#[test]
+fn stable_system_roots_use_string_content_and_user_parts_stay_arrays() {
+    let messages = vec![CanonicalMessage {
+        message_id: "user-1".into(),
+        role: Role::User,
+        origin: crate::model::Origin::User,
+        content: MessageContent::Parts {
+            parts: vec![ContentPart::Text {
+                text: "continue".into(),
+            }],
+        },
+        runtime_event_id: None,
+        background_completions: Vec::new(),
+    }];
+
+    let encoded = stable_messages("system instructions", &messages, "model").unwrap();
+    let system: Value = serde_json::from_slice(&encoded[0]).unwrap();
+    let user: Value = serde_json::from_slice(&encoded[1]).unwrap();
+
+    assert_eq!(system["role"], "system");
+    assert_eq!(system["content"], "system instructions");
+    assert_eq!(user["role"], "user");
+    assert_eq!(user["content"][0]["type"], "text");
+    assert_eq!(user["content"][0]["text"], "continue");
+}
+
+#[test]
+fn recovered_cursor_system_roots_remain_strings_when_reencoded() {
+    let original = json!({"role": "system", "content": "saved instructions", "id": "system"});
+    let recovered = decode(&serde_json::to_vec(&original).unwrap(), "system".into()).unwrap();
+    let encoded = stable_messages("", &[recovered], "model").unwrap();
+    let system: Value = serde_json::from_slice(&encoded[0]).unwrap();
+
+    assert_eq!(system, original);
+}
+
+#[test]
+fn system_root_text_parts_are_preserved_and_images_are_rejected() {
+    let mut message = ProjectedMessage {
+        message_id: "system".into(),
+        role: Role::System,
+        content: ProjectedContent::Parts(vec![
+            ContentPart::Text {
+                text: "first\n".into(),
+            },
+            ContentPart::Text {
+                text: "second".into(),
+            },
+        ]),
+    };
+    assert_eq!(
+        wire_message(&message, "model", None).unwrap()["content"],
+        "first\nsecond"
+    );
+
+    message.content = ProjectedContent::Parts(vec![ContentPart::Image {
+        mime_type: "image/png".into(),
+        data: vec![1, 2, 3],
+    }]);
+    assert!(wire_message(&message, "model", None).is_err());
+}
 
 #[test]
 fn pending_tool_round_is_one_complete_assistant_message_and_round_trips() {

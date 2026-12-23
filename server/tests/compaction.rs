@@ -101,6 +101,13 @@ async fn summarize_replaces_model_history_and_preserves_cursor_history() {
     let old_turns = first_state.turns.clone();
     let old_roots = first_state.root_prompt_messages_json.clone();
     assert!(old_roots.len() >= 3);
+    // Cursor's local loop rejects a system message encoded as a parts array.
+    let system: serde_json::Value = serde_json::from_slice(&first.blobs[&old_roots[0]]).unwrap();
+    assert_eq!(system["role"], "system");
+    assert_eq!(
+        system["content"],
+        provider.requests()[0].prompt.instructions
+    );
 
     let compacted = run(
         &registry,
@@ -121,6 +128,7 @@ async fn summarize_replaces_model_history_and_preserves_cursor_history() {
 
     let compacted_state = compacted.checkpoints.last().unwrap();
     assert_eq!(compacted_state.root_prompt_messages_json.len(), 2);
+    assert_eq!(compacted_state.root_prompt_messages_json[0], old_roots[0]);
     assert!(compacted_state.turns.starts_with(&old_turns));
     assert_eq!(compacted_state.turns.len(), old_turns.len() + 1);
     assert_eq!(compacted_state.self_summary_count, 1);

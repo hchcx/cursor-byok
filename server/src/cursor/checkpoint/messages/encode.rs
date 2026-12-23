@@ -120,7 +120,16 @@ pub(super) fn wire_message(
         "role".into(),
         Value::String(role_name(&message.role).into()),
     );
-    root.insert("content".into(), wire_content(&message.content, model)?);
+    let content = match (&message.role, &message.content) {
+        (Role::System, ProjectedContent::Parts(parts)) => Value::String(system_text(parts)?),
+        (Role::System, _) => {
+            return Err(Error::Protocol(
+                "Cursor system prompt root is not textual content".into(),
+            ));
+        }
+        (_, content) => wire_content(content, model)?,
+    };
+    root.insert("content".into(), content);
     root.insert("id".into(), Value::String(wire_message_id(message)));
     if let ProjectedContent::Assistant { calls, .. } = &message.content {
         let mut cursor = Map::new();
@@ -248,6 +257,19 @@ fn wire_content(content: &ProjectedContent, model: &str) -> Result<Value> {
             "isError": result.is_error,
         }]),
     })
+}
+
+fn system_text(parts: &[ContentPart]) -> Result<String> {
+    parts
+        .iter()
+        .map(|part| match part {
+            ContentPart::Text { text } => Ok(text.as_str()),
+            ContentPart::Image { .. } => Err(Error::Protocol(
+                "Cursor system prompt root contains an image".into(),
+            )),
+        })
+        .collect::<Result<Vec<_>>>()
+        .map(|parts| parts.concat())
 }
 
 fn encode_replay_state(replay_state: &crate::model::ProviderReplayState) -> Result<String> {
