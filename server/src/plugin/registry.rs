@@ -1356,58 +1356,6 @@ fn select_model_resource(
         })
 }
 
-#[cfg(test)]
-mod model_catalog_tests {
-    use super::*;
-
-    fn ready_account(id: &str) -> ResourceRecord {
-        ResourceRecord {
-            id: id.into(),
-            key: id.into(),
-            private_data: serde_json::Value::Null,
-            state: ResourceState::Ready,
-            created_at_ms: 0,
-            updated_at_ms: 0,
-        }
-    }
-
-    #[test]
-    fn paid_models_are_synced_and_routed_to_the_account_that_lists_them() {
-        let free = parse_model_list(serde_json::json!([
-            {"id":"gemini-4-hydrogen", "displayName":"Gemini 4 Hydrogen"}
-        ]))
-        .unwrap();
-        let pro = parse_model_list(serde_json::json!([
-            {"id":"gemini-4-hydrogen", "displayName":"Gemini 4 Hydrogen"},
-            {"id":"gemini-4-carbon-high", "displayName":"Gemini 4 Carbon"},
-            {"id":"gemini-4-hydrogen-tiered-xhigh", "displayName":"Gemini 4 Hydrogen"}
-        ]))
-        .unwrap();
-        let mut models = Vec::new();
-        let mut positions = HashMap::new();
-        merge_model_list(&mut models, &mut positions, free, Some("free"));
-        merge_model_list(&mut models, &mut positions, pro, Some("pro"));
-
-        assert_eq!(models.len(), 3);
-        assert_eq!(models[0].resource_ids, ["free", "pro"]);
-        for model in &models[1..] {
-            let free = ready_account("free");
-            let mut pro = ready_account("pro");
-            assert_eq!(
-                select_model_resource(vec![free.clone(), pro.clone()], model, 0)
-                    .unwrap()
-                    .id,
-                "pro"
-            );
-            pro.state = ResourceState::Cooling {
-                retry_at_ms: Some(10),
-                message: None,
-            };
-            assert!(select_model_resource(vec![free, pro], model, 0).is_err());
-        }
-    }
-}
-
 fn oauth_random_secret() -> String {
     let first = uuid::Uuid::new_v4();
     let second = uuid::Uuid::new_v4();
@@ -1478,4 +1426,56 @@ fn find_resource<'a>(
                 entry.manifest.id
             ))
         })
+}
+
+#[cfg(test)]
+mod model_catalog_tests {
+    use super::*;
+
+    fn ready_account(id: &str) -> ResourceRecord {
+        ResourceRecord {
+            id: id.into(),
+            key: id.into(),
+            private_data: serde_json::Value::Null,
+            state: ResourceState::Ready,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        }
+    }
+
+    #[test]
+    fn paid_models_are_synced_and_routed_to_the_account_that_lists_them() {
+        let free = parse_model_list(serde_json::json!([
+            {"id":"gemini-4-hydrogen", "displayName":"Gemini 4 Hydrogen"}
+        ]))
+        .unwrap();
+        let pro = parse_model_list(serde_json::json!([
+            {"id":"gemini-4-hydrogen", "displayName":"Gemini 4 Hydrogen"},
+            {"id":"gemini-4-carbon-high", "displayName":"Gemini 4 Carbon"},
+            {"id":"gemini-4-hydrogen-tiered-xhigh", "displayName":"Gemini 4 Hydrogen"}
+        ]))
+        .unwrap();
+        let mut models = Vec::new();
+        let mut positions = HashMap::new();
+        merge_model_list(&mut models, &mut positions, free, Some("free"));
+        merge_model_list(&mut models, &mut positions, pro, Some("pro"));
+
+        assert_eq!(models.len(), 3);
+        assert_eq!(models[0].resource_ids, ["free", "pro"]);
+        for model in &models[1..] {
+            let free = ready_account("free");
+            let mut pro = ready_account("pro");
+            assert_eq!(
+                select_model_resource(vec![free.clone(), pro.clone()], model, 0)
+                    .unwrap()
+                    .id,
+                "pro"
+            );
+            pro.state = ResourceState::Cooling {
+                retry_at_ms: Some(10),
+                message: None,
+            };
+            assert!(select_model_resource(vec![free, pro], model, 0).is_err());
+        }
+    }
 }

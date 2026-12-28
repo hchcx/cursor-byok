@@ -45,7 +45,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
 semble-core = { path = "../crates/semble-core" }
-sha1 = "0.10"
 sha2 = "0.10"
 similar = "2"
 sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite"] }
@@ -68,6 +67,9 @@ protoc-bin-vendored = "3"
 [dev-dependencies]
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+sha1 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }

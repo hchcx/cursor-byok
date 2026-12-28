@@ -692,6 +692,58 @@ fn empty_object_ref() -> &'static serde_json::Value {
     EMPTY.get_or_init(empty_object)
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReasoningSpec {
+    pub enabled: bool,
+    pub effort: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelLatency {
+    #[default]
+    Standard,
+    Fast,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ModelSpec {
+    pub model_id: String,
+    pub display_name: Option<String>,
+    pub reasoning: ReasoningSpec,
+    pub latency: ModelLatency,
+    pub max_output_tokens: Option<u64>,
+    pub context_window_tokens: Option<u64>,
+    #[serde(default)]
+    pub supports_image_generation: bool,
+    #[serde(default)]
+    pub extra_params: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stop_sequences: Vec<String>,
+}
+
+impl ModelSpec {
+    pub fn new(model_id: impl Into<String>) -> Self {
+        Self {
+            model_id: model_id.into(),
+            display_name: None,
+            reasoning: ReasoningSpec::default(),
+            latency: ModelLatency::Standard,
+            max_output_tokens: None,
+            context_window_tokens: None,
+            supports_image_generation: false,
+            extra_params: serde_json::json!({}),
+            temperature: None,
+            top_p: None,
+            stop_sequences: Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -764,57 +816,5 @@ mod tests {
         assert_eq!(ModelType::Gemini.as_str(), "gemini");
         let json = serde_json::to_value(ModelType::Gemini).unwrap();
         assert_eq!(json, serde_json::json!("gemini"));
-    }
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ReasoningSpec {
-    pub enabled: bool,
-    pub effort: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ModelLatency {
-    #[default]
-    Standard,
-    Fast,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct ModelSpec {
-    pub model_id: String,
-    pub display_name: Option<String>,
-    pub reasoning: ReasoningSpec,
-    pub latency: ModelLatency,
-    pub max_output_tokens: Option<u64>,
-    pub context_window_tokens: Option<u64>,
-    #[serde(default)]
-    pub supports_image_generation: bool,
-    #[serde(default)]
-    pub extra_params: serde_json::Value,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub temperature: Option<f32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub top_p: Option<f32>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub stop_sequences: Vec<String>,
-}
-
-impl ModelSpec {
-    pub fn new(model_id: impl Into<String>) -> Self {
-        Self {
-            model_id: model_id.into(),
-            display_name: None,
-            reasoning: ReasoningSpec::default(),
-            latency: ModelLatency::Standard,
-            max_output_tokens: None,
-            context_window_tokens: None,
-            supports_image_generation: false,
-            extra_params: serde_json::json!({}),
-            temperature: None,
-            top_p: None,
-            stop_sequences: Vec::new(),
-        }
     }
 }
