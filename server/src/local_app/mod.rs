@@ -69,6 +69,19 @@ pub struct SetEnabled {
     pub enabled: bool,
 }
 
+#[derive(Clone, Copy)]
+enum TakeoverTrigger {
+    DesktopStartup,
+    ManualEnable,
+    StatusRefresh,
+}
+
+impl TakeoverTrigger {
+    fn should_close_cursor(self, settings_applied: bool) -> bool {
+        !settings_applied && matches!(self, Self::DesktopStartup | Self::ManualEnable)
+    }
+}
+
 #[derive(Clone)]
 pub struct CursorHarness {
     inner: Arc<Inner>,
@@ -109,17 +122,30 @@ impl CursorHarness {
         settings::clear_stale_managed_settings()
     }
 
+    // Called once by Tauri setup, not when an existing instance opens a window.
+    pub async fn restore_on_desktop_startup(&self, addr: SocketAddr) -> Result<()> {
+        self.set_backend_addr(addr);
+        self.ensure_enabled(TakeoverTrigger::DesktopStartup, &self.inner.ca.state()?)
+            .await
+    }
+
+    async fn ensure_enabled(&self, trigger: TakeoverTrigger, ca: &CaState) -> Result<()> {
+        if self.inner.store.cursor_takeover_enabled().await?
+            && matches!(ca, CaState::Ready)
+            && self.inner.backend_addr.read().is_some()
+        {
+            self.enable(trigger).await?;
+        }
+        Ok(())
+    }
+
     pub async fn status(&self) -> Result<CursorHarnessStatus> {
         let models = self.inner.store.models().await?;
         let configured_models = models.len();
         let enabled_models = models.iter().filter(|model| model.enabled).count();
         let ca = self.inner.ca.state()?;
-        if self.inner.store.cursor_takeover_enabled().await?
-            && matches!(ca, CaState::Ready)
-            && self.inner.backend_addr.read().is_some()
-        {
-            self.enable().await?;
-        }
+        self.ensure_enabled(TakeoverTrigger::StatusRefresh, &ca)
+            .await?;
         let proxy = self.inner.proxy.lock().await;
         let proxy_url = proxy.url();
         let settings_applied = proxy_url
@@ -156,7 +182,7 @@ impl CursorHarness {
     pub async fn set_enabled(&self, enabled: bool) -> Result<CursorHarnessStatus> {
         if enabled {
             self.inner.store.set_cursor_takeover_enabled(true).await?;
-            self.enable().await?;
+            self.enable(TakeoverTrigger::ManualEnable).await?;
         } else {
             self.inner.store.set_cursor_takeover_enabled(false).await?;
             self.disable().await?;
@@ -170,7 +196,7 @@ impl CursorHarness {
         Ok(saved)
     }
 
-    async fn enable(&self) -> Result<()> {
+    async fn enable(&self, trigger: TakeoverTrigger) -> Result<()> {
         if !matches!(self.inner.ca.state()?, CaState::Ready) {
             return Err(Error::Config(
                 "initialize and trust the CA before enabling Cursor".into(),
@@ -188,7 +214,7 @@ impl CursorHarness {
             .map(settings::settings_match)
             .transpose()?
             .unwrap_or(false);
-        if !settings_applied {
+        if trigger.should_close_cursor(settings_applied) {
             // Terminating Cursor only makes the freshly written http.proxy take effect
             // sooner; it is optional, so a failed probe or kill must not block takeover.
             if let Err(error) = process::terminate_cursor().await {
@@ -233,4 +259,23 @@ impl CursorHarness {
 async fn apply_cursor_configuration(proxy_url: &str) -> Result<()> {
     account::inject_if_missing().await?;
     settings::write_proxy_settings(proxy_url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TakeoverTrigger::*;
+
+    #[test]
+    fn status_refresh_never_closes_cursor_even_after_proxy_settings_drift() {
+        assert!(!StatusRefresh.should_close_cursor(false));
+        assert!(!StatusRefresh.should_close_cursor(true));
+    }
+
+    #[test]
+    fn startup_and_manual_enable_keep_the_existing_close_policy() {
+        for trigger in [DesktopStartup, ManualEnable] {
+            assert!(trigger.should_close_cursor(false));
+            assert!(!trigger.should_close_cursor(true));
+        }
+    }
 }

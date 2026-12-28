@@ -259,6 +259,14 @@ pub fn run() -> ExitCode {
             #[cfg(target_os = "macos")]
             app.handle()
                 .set_dock_visibility(desktop_settings.show_dock_icon)?;
+            let silent_start = desktop_settings.silent_start && started_by_autostart;
+            if !silent_start {
+                if let Err(error) = tauri::async_runtime::block_on(
+                    server.harness().restore_on_desktop_startup(address),
+                ) {
+                    tracing::warn!(%error, "failed to restore Cursor takeover on desktop startup");
+                }
+            }
             let shutdown = CancellationToken::new();
             let server_shutdown = shutdown.clone();
             let app_handle = app.handle().clone();
@@ -278,7 +286,7 @@ pub fn run() -> ExitCode {
                 server_addr: address,
                 store,
             });
-            if desktop_settings.silent_start && started_by_autostart {
+            if silent_start {
                 tracing::info!("silent autostart enabled; starting without the main window");
             } else {
                 open_main_window(app.handle())?;
